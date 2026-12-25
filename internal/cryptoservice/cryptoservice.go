@@ -3,35 +3,50 @@ package cryptoservice
 import (
 	"bytes"
 	"crypto"
+	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/x509"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
-	"github.com/ThalesGroup/crypto11"
 	"github.com/digitorus/pdf"
 	// "github.com/digitorus/pdfsign/sign"
 	"github.com/fogleman/gg"
 	"github.com/miekg/pkcs11"
+	"github.com/rs/zerolog/log"
 
 	"github.com/mannulus-immortalis/irmsigner/internal/model"
 	"github.com/mannulus-immortalis/irmsigner/internal/sign"
 )
 
-const (
-	KeyUsageContentCommitment = 1
-)
+const KeyUsageContentCommitment = 1
 
 type cryptoservice struct {
-	cfg *model.Config
+	cfg       *model.Config
+	newPKCS11 func(string) pkcs11Context
+	mu        sync.Mutex // serializes PKCS#11 library initialization and finalization
 }
 
 func New(cfg *model.Config) (*cryptoservice, error) {
-	return &cryptoservice{cfg: cfg}, nil
+	return &cryptoservice{
+		cfg: cfg,
+		newPKCS11: func(path string) pkcs11Context {
+			p := pkcs11.New(path)
+			if p == nil {
+				return nil
+			}
+			return p
+		},
+	}, nil
 }
 
 // ListHardwareCertificates lists all available certificates
 func (c *cryptoservice) ListHardwareCertificates() ([]*model.Certificate, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	p := pkcs11.New(c.cfg.Pkcs11Lib)
 	if p == nil {
 		return nil, fmt.Errorf("failed to load PKCS11 library: %s", c.cfg.Pkcs11Lib)
@@ -124,12 +139,19 @@ func (c *cryptoservice) ListHardwareCertificates() ([]*model.Certificate, error)
 
 // SignCustomPDF
 func (c *cryptoservice) SignPDF(data []byte, stamp *model.StampImage, signInfo *model.SignatureInfo, cert *model.Certificate, password string) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	// find signer
-	signer, tokenCtx, err := c.getSigner(cert, password)
+	signer, err := c.getSigner(cert, password)
 	if err != nil {
 		return nil, err
 	}
-	defer tokenCtx.Close()
+	defer func() {
+		if closeErr := signer.Close(); closeErr != nil {
+			log.Error().Err(fmt.Errorf("SignPDF signer.Close [slot='%d']: %w", cert.SlotId, closeErr)).Send()
+		}
+	}()
 
 	// input data reader
 	bytesReader := bytes.NewReader(data)
@@ -171,34 +193,36 @@ func (c *cryptoservice) SignPDF(data []byte, stamp *model.StampImage, signInfo *
 	return bytesWriter.Bytes(), nil
 }
 
-// getSigner prepares hardware signer. Call tokenCtx.Close() when done
-func (c *cryptoservice) getSigner(cert *model.Certificate, password string) (crypto11.SignerDecrypter, *crypto11.Context, error) {
+// getSigner prepares hardware signer. Call signer.Close() when done
+func (c *cryptoservice) getSigner(cert *model.Certificate, password string) (*pkcs11Signer, error) {
 	if password == "" {
-		return nil, nil, model.ErrPasswordRequired
+		return nil, model.ErrPasswordRequired
 	}
-
-	// prepare hardware signer
-	slotId := int(cert.SlotId)
-	tokenCtx, err := crypto11.Configure(&crypto11.Config{
-		Path:       c.cfg.Pkcs11Lib,
-		SlotNumber: &slotId,
-		Pin:        password,
-	})
-	if err != nil {
-		return nil, nil, err
+	publicKey, ok := cert.X509Cert.PublicKey.(*rsa.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("%w [publicKey='%T']", ErrUnsupportedKeyType, cert.X509Cert.PublicKey)
 	}
-
-	signer, err := tokenCtx.FindRSAKeyPair(cert.ObjId, nil)
-	if err != nil {
-		tokenCtx.Close()
-		return nil, nil, err
+	p := c.newPKCS11(c.cfg.Pkcs11Lib)
+	if p == nil {
+		return nil, fmt.Errorf("pkcs11.New [path='%s']: failed to load PKCS11 library", c.cfg.Pkcs11Lib)
 	}
-
-	if signer == nil {
-		tokenCtx.Close()
-		return nil, nil, model.ErrNotFound
+	if err := p.Initialize(); err != nil {
+		p.Destroy()
+		return nil, fmt.Errorf("p.Initialize [path='%s']: %w", c.cfg.Pkcs11Lib, err)
 	}
-	return signer, tokenCtx, err
+	signer := &pkcs11Signer{
+		p:         p,
+		slot:      cert.SlotId,
+		pin:       password,
+		publicKey: publicKey,
+	}
+	if err := signer.open(cert.ObjId); err != nil {
+		if closeErr := signer.Close(); closeErr != nil {
+			return nil, errors.Join(err, closeErr)
+		}
+		return nil, err
+	}
+	return signer, nil
 }
 
 func (c *cryptoservice) MakeIRMSStamp(text []string, x, y float64) (*model.StampImage, error) {
