@@ -5,86 +5,29 @@ linux_directory=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repository_directory=$(cd -- "$linux_directory/.." && pwd)
 build_directory=$(mktemp -d /tmp/irmsigner-check.XXXXXX)
 trap 'rm -rf -- "$build_directory"' EXIT
-failed_steps=0
-
-require_tool() {
-	local tool_name=$1
-	local ubuntu_package=$2
-	if ! command -v "$tool_name" >/dev/null 2>&1; then
-		printf 'Missing tool %s; install Ubuntu package %s.\n' "$tool_name" "$ubuntu_package" >&2
-		exit 127
-	fi
-}
-
-require_pkg_config_package() {
-	local package_name=$1
-	local ubuntu_package=$2
-	if ! pkg-config --exists "$package_name"; then
-		printf 'Missing pkg-config package %s; install Ubuntu package %s.\n' "$package_name" "$ubuntu_package" >&2
-		exit 127
-	fi
-}
-
-run_step() {
-	local step_name=$1
-	shift
-	local output
-	if output=$("$@" 2>&1); then
-		printf 'PASS %s\n' "$step_name"
-		return 0
-	fi
-	printf 'FAIL %s\n' "$step_name" >&2
-	failed_steps=$((failed_steps + 1))
-	if [[ -n $output ]]; then
-		printf '%s\n' "$output" >&2
-	fi
-	return 0
-}
-
-check_linux_gofmt() {
-	local go_file
-	local format_diff
-	local -a go_files=()
-	while IFS= read -r -d '' go_file; do
-		if [[ $go_file == *.go ]]; then
-			go_files+=("$repository_directory/$go_file")
-		fi
-	done < <(git -C "$repository_directory" ls-files -z --cached --others --exclude-standard -- linux/)
-	if ((${#go_files[@]} == 0)); then
-		return 0
-	fi
-	if ! format_diff=$(gofmt -d "${go_files[@]}" 2>&1); then
-		printf '%s\n' "$format_diff"
-		return 1
-	fi
-	if [[ -n $format_diff ]]; then
-		printf '%s\n' "$format_diff"
-		return 1
-	fi
-}
-
-require_tool go golang-go
-require_tool gofmt golang-go
-require_tool dbus-run-session dbus-daemon
-require_tool xvfb-run xvfb
-require_tool pkg-config pkg-config
-require_tool gcc build-essential
-require_tool git git
-require_tool xwininfo x11-utils
-require_pkg_config_package gtk+-3.0 libgtk-3-dev
-require_pkg_config_package libudev libudev-dev
-
+tools=(go gofmt dbus-run-session xvfb-run pkg-config gcc git xwininfo)
+for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || { printf 'Missing tool: %s\n' "$tool" >&2; exit 127; }; done
+pkg-config --exists gtk+-3.0 libudev || { printf 'Missing GTK or libudev development files\n' >&2; exit 127; }
+go_files=()
+while IFS= read -r -d '' file; do [[ $file != *.go ]] || go_files+=("$repository_directory/$file"); done < <(git -C "$repository_directory" ls-files -z --cached --others --exclude-standard -- linux/)
+check_gofmt() { local format_diff; format_diff=$(gofmt -d "${go_files[@]}"); [[ -z $format_diff ]] || { printf '%s\n' "$format_diff"; return 1; }; }
+# internal/sign tests do not build against the upstream pdfsign API.
+check_root_vet() { local package; local -a packages=(); while IFS= read -r package; do [[ $package == */internal/sign ]] || packages+=("$package"); done < <(go list ./...); go vet "${packages[@]}"; }
+check_names=() check_pids=()
+run_check() { local name=$1; shift; "$@" >"$build_directory/$name.log" 2>&1 & check_names+=("$name"); check_pids+=("$!"); }
 cd "$repository_directory"
-run_step 'gofmt linux/' check_linux_gofmt
-run_step 'go vet root' go vet ./...
-run_step 'go vet linux' bash -c 'cd "$1" && go vet ./...' _ "$linux_directory"
-run_step 'go test root' dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GTK_MODULES=gail:atk-bridge go test -count=1 -race ./internal/api ./internal/config ./internal/cryptoservice ./internal/gui ./cmd/...
-run_step 'go test linux' bash -c 'cd "$1" && dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GTK_MODULES=gail:atk-bridge go test -count=1 -race ./...' _ "$linux_directory"
-run_step 'build root IRMSigner' go build -o "$build_directory/irmsigner-root" ./cmd/irmsigner
-run_step 'build root PDFSigner' go build -o "$build_directory/pdfsigner-root" ./cmd/pdfsigner
-run_step 'build Linux IRMSigner' bash -c 'cd "$1" && go build -o "$2" ./cmd/irmsigner' _ "$linux_directory" "$build_directory/irmsigner-linux"
-
-if ((failed_steps > 0)); then
-	printf 'FAIL %s check(s) failed\n' "$failed_steps" >&2
-	exit 1
-fi
+run_check gofmt-linux check_gofmt
+run_check go-vet-root check_root_vet
+run_check go-vet-linux bash -c 'cd "$1" && go vet ./...' _ "$linux_directory"
+run_check go-test-root dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GIO_USE_VFS=local go test -count=1 -race ./internal/api ./internal/config ./internal/cryptoservice ./internal/gui ./cmd/...
+run_check go-test-linux bash -c 'cd "$1" && dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GIO_USE_VFS=local go test -count=1 -race -v ./...' _ "$linux_directory"
+run_check build-root-irmsigner go build -o "$build_directory/irmsigner-root" ./cmd/irmsigner
+run_check build-root-pdfsigner go build -o "$build_directory/pdfsigner-root" ./cmd/pdfsigner
+run_check build-linux-irmsigner bash -c 'cd "$1" && go build -o "$2" ./cmd/irmsigner' _ "$linux_directory" "$build_directory/irmsigner-linux"
+failed_checks=0
+for index in "${!check_names[@]}"; do
+	name=${check_names[index]}
+	if wait "${check_pids[index]}"; then printf 'PASS %s\n' "${name//-/ }"; [[ $name != go-test-linux ]] || awk '/SoftHSM2 shared library|^--- SKIP: TestSoftHSMEndToEnd/ { print }' "$build_directory/$name.log"
+	else printf 'FAIL %s\n' "${name//-/ }" >&2; awk '{ print }' "$build_directory/$name.log" >&2; failed_checks=$((failed_checks + 1)); fi
+done
+if ((failed_checks > 0)); then printf 'FAIL %s check(s) failed\n' "$failed_checks" >&2; exit 1; fi

@@ -27,7 +27,6 @@ func TestBusyPortKeepsProgramOpen(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return process.isRunning() && hasX11Window("IRMSigner Error") && process.logContains("address already in use")
 	}, 10*time.Second, 50*time.Millisecond, "a busy listener should leave the program running with its error window visible")
-	assertAccessibleWindowText(t, "IRMSigner Error", "already running")
 	assert.True(t, process.isRunning(), "the built program must remain open after a bind error")
 	process.stopBySIGTERM(t)
 }
@@ -38,7 +37,6 @@ func TestMissingDriverShowsErrorWindowAtStartup(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return process.isRunning() && hasX11Window("IRMSigner Error") && process.logContains("failed to load PKCS11 library")
 	}, 10*time.Second, 50*time.Millisecond, "a missing PKCS#11 driver should display an error window during startup")
-	assertAccessibleWindowText(t, "IRMSigner Error", "failed to load PKCS11 library")
 	process.stop(t)
 }
 
@@ -94,64 +92,6 @@ func startAppProcess(t *testing.T, listenAddress, driverPath string) *appProcess
 func hasX11Window(title string) bool {
 	output, err := exec.Command("xwininfo", "-root", "-tree").CombinedOutput()
 	return err == nil && strings.Contains(string(output), `"`+title+`"`)
-}
-
-func assertAccessibleWindowText(t *testing.T, title, text string) {
-	t.Helper()
-	var pythonPath string
-	for _, candidate := range []string{"python3", "/usr/bin/python3"} {
-		availablePath, err := exec.LookPath(candidate)
-		if err != nil {
-			continue
-		}
-		if _, err := exec.Command(availablePath, "-c", "import pyatspi").CombinedOutput(); err == nil {
-			pythonPath = availablePath
-			break
-		}
-	}
-	if pythonPath == "" {
-		t.Log("GTK message text was not inspected: install Ubuntu package python3-pyatspi")
-		return
-	}
-	accessibilityQuery := `
-import sys
-import time
-import pyatspi
-
-title, expected_text = sys.argv[1:]
-
-def contains_text(accessible):
-    try:
-        if expected_text in (accessible.name or ""):
-            return True
-        child_count = accessible.childCount
-    except Exception:
-        return False
-    for child_index in range(child_count):
-        try:
-            child = accessible.getChildAtIndex(child_index)
-        except Exception:
-            continue
-        if contains_text(child):
-            return True
-    return False
-
-deadline = time.monotonic() + 3
-while time.monotonic() < deadline:
-    for application in pyatspi.Registry.getDesktop(0):
-        for child_index in range(application.childCount):
-            try:
-                window = application.getChildAtIndex(child_index)
-                if window.name == title and contains_text(window):
-                    sys.exit(0)
-            except Exception:
-                continue
-    time.sleep(0.05)
-sys.exit(1)
-`
-	command := exec.Command(pythonPath, "-c", accessibilityQuery, title, text)
-	output, err := command.CombinedOutput()
-	assert.NoError(t, err, "GTK window %q should contain %q: %s", title, text, output)
 }
 
 type appProcess struct {

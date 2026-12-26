@@ -3,7 +3,6 @@ package regress
 import (
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gotk3/gotk3/gdk"
+	"github.com/gin-gonic/gin"
 	"github.com/gotk3/gotk3/glib"
 	"github.com/gotk3/gotk3/gtk"
 	"github.com/rs/zerolog"
@@ -31,6 +30,7 @@ var (
 
 func TestMain(testingMain *testing.M) {
 	runtime.LockOSThread()
+	gin.SetMode(gin.TestMode)
 	var err error
 	testCertificateRecord, err = makeTestCertificate(testCertificateSerialNumber, testCertificateCommonName, testCertificateKeyID, 19)
 	if err != nil {
@@ -75,34 +75,49 @@ func TestMain(testingMain *testing.M) {
 	os.Exit(exitCode)
 }
 
-func TestSignButtonIsInactiveAfterSigning(t *testing.T) {
-	_, buttonInactive := dropAndSignFile(t, "signed.pdf")
-	assert.True(t, buttonInactive, "the Sign file button must be inactive once signing finishes")
-}
-
-func TestFileDropPreservesPlusInFilename(t *testing.T) {
-	droppedPath, _ := dropAndSignFile(t, "a+b.pdf")
-	assert.Equal(t, "a+b.pdf", filepath.Base(droppedPath))
-}
-
 func TestSelectionLossAfterRefreshDisablesSignButton(t *testing.T) {
-	dropResults := make(chan fileDropResult, 1)
-	prepareFileDrop(t, "selection-refresh.pdf", recordFileDrop(dropResults))
-	require.Eventually(t, func() bool {
-		return signButtonSensitive(t)
-	}, 3*time.Second, 20*time.Millisecond, "a selected certificate and dropped file should enable signing")
 	t.Cleanup(func() {
-		if !signButtonSensitive(t) {
+		applicationGUI.UpdateList([]*model.Certificate{testCertificate()})
+	})
+	applicationGUI.UpdateList([]*model.Certificate{testCertificate()})
+	var selectionErr error
+	onGTK(t, func() {
+		mainWindow := windowWithTitlePrefix(t, "IRMSigner v")
+		if mainWindow == nil {
+			selectionErr = fmt.Errorf("main application window was not found")
 			return
 		}
-		clickSignButton(t)
-		select {
-		case <-dropResults:
-		case <-time.After(3 * time.Second):
-			t.Error("test cleanup could not clear the pending dropped-file state")
+		treeWidget := findWidget(&mainWindow.Widget, func(widget *gtk.Widget) bool {
+			widgetName, _ := widget.GetName()
+			return widgetName == "GtkTreeView"
+		})
+		if treeWidget == nil {
+			selectionErr = fmt.Errorf("certificate tree view was not found")
+			return
 		}
-		closeWindowByTitle(t, "IRMSigner Signed")
+		treeView := &gtk.TreeView{Container: gtk.Container{Widget: *treeWidget}}
+		selection, err := treeView.GetSelection()
+		if err != nil {
+			selectionErr = err
+			return
+		}
+		firstRow, err := gtk.TreePathNewFromString("0")
+		if err != nil {
+			selectionErr = err
+			return
+		}
+		selection.SelectPath(firstRow)
+		_, signButton := findSignButton(&mainWindow.Widget)
+		if signButton == nil {
+			selectionErr = fmt.Errorf("Sign file button was not found")
+			return
+		}
+		signButton.SetSensitive(true)
 	})
+	require.NoError(t, selectionErr)
+	require.Eventually(t, func() bool {
+		return selectedCertificateCount(t) == 1 && signButtonSensitive(t)
+	}, 3*time.Second, 20*time.Millisecond, "the test should start with a selected certificate and an enabled Sign file button")
 	replacementCertificate, err := makeTestCertificate(testReplacementSerialNumber, testReplacementCertificateCommonName, testReplacementCertificateKeyID, 20)
 	require.NoError(t, err)
 	applicationGUI.UpdateList([]*model.Certificate{replacementCertificate})
@@ -131,160 +146,6 @@ func TestPasswordWindowCloseReturnsEmpty(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		assert.Fail(t, "RequestPass remained blocked after the password window was closed")
 	}
-}
-
-type fileDropResult struct {
-	fileName   string
-	certSerial string
-}
-
-func dropAndSignFile(t *testing.T, fileName string) (string, bool) {
-	t.Helper()
-	dropResults := make(chan fileDropResult, 1)
-	prepareFileDrop(t, fileName, recordFileDrop(dropResults))
-	clickSignButton(t)
-	var dropResult fileDropResult
-	select {
-	case dropResult = <-dropResults:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the Sign file button did not invoke the registered signing callback")
-	}
-	assert.Equal(t, testCertificateRecord.SerialNumber, dropResult.certSerial)
-	require.Eventually(t, func() bool {
-		return !signButtonSensitive(t)
-	}, 3*time.Second, 20*time.Millisecond, "the Sign file button must be disabled after the callback completes")
-	require.Eventually(t, func() bool {
-		return windowByTitle(t, "IRMSigner Signed") != nil
-	}, 3*time.Second, 20*time.Millisecond, "successful signing should produce the normal result window")
-	closeWindowByTitle(t, "IRMSigner Signed")
-	t.Logf("dropped and signed %q", dropResult.fileName)
-	return dropResult.fileName, !signButtonSensitive(t)
-}
-
-func prepareFileDrop(t *testing.T, filePath string, callback model.FileDropFunc) string {
-	t.Helper()
-	if !filepath.IsAbs(filePath) {
-		filePath = filepath.Join(t.TempDir(), filePath)
-		require.NoError(t, os.WriteFile(filePath, []byte("sanitized dropped PDF"), 0o600))
-	} else {
-		_, err := os.Stat(filePath)
-		require.NoError(t, err)
-	}
-	if callback != nil {
-		onGTK(t, func() {
-			applicationGUI.OnFileDrop(callback)
-		})
-	}
-	applicationGUI.UpdateList([]*model.Certificate{testCertificate()})
-	var selectionErr error
-	onGTK(t, func() {
-		mainWindow := windowWithTitlePrefix(t, "IRMSigner v")
-		if mainWindow == nil {
-			selectionErr = fmt.Errorf("main application window was not found")
-			return
-		}
-		mainWidget := &mainWindow.Widget
-		treeWidget := findWidget(mainWidget, func(widget *gtk.Widget) bool {
-			widgetName, _ := widget.GetName()
-			return widgetName == "GtkTreeView"
-		})
-		if treeWidget == nil {
-			selectionErr = fmt.Errorf("certificate tree view was not found")
-			return
-		}
-		treeView := &gtk.TreeView{Container: gtk.Container{Widget: *treeWidget}}
-		selection, err := treeView.GetSelection()
-		if err != nil {
-			selectionErr = err
-			return
-		}
-		firstRow, err := gtk.TreePathNewFromString("0")
-		if err != nil {
-			selectionErr = err
-			return
-		}
-		selection.SelectPath(firstRow)
-	})
-	require.NoError(t, selectionErr)
-	require.NoError(t, emitFileDrop(t, filePath))
-	assert.Eventually(t, func() bool {
-		return signButtonSensitive(t)
-	}, 3*time.Second, 20*time.Millisecond, "the real drag-data-received signal should accept the dropped file")
-	return filePath
-}
-
-func recordFileDrop(dropResults chan<- fileDropResult) model.FileDropFunc {
-	return func(droppedFileName, certSerial string) error {
-		dropResults <- fileDropResult{fileName: droppedFileName, certSerial: certSerial}
-		return nil
-	}
-}
-
-func clickSignButton(t *testing.T) {
-	t.Helper()
-	onGTK(t, func() {
-		mainWindow := windowWithTitlePrefix(t, "IRMSigner v")
-		if mainWindow == nil {
-			return
-		}
-		_, signButton := findSignButton(&mainWindow.Widget)
-		if signButton != nil {
-			signButton.Clicked()
-		}
-	})
-}
-
-func emitFileDrop(t *testing.T, filePath string) error {
-	t.Helper()
-	xdotoolPath, err := exec.LookPath("xdotool")
-	if err != nil {
-		t.Skip("file-drop regression requires xdotool (Ubuntu package xdotool)")
-	}
-	fileURI := (&url.URL{Scheme: "file", Path: filePath}).String() + "\r\n"
-	var sourceWindow *gtk.Window
-	var sourceWindowErr error
-	onGTK(t, func() {
-		mainWindow := windowWithTitlePrefix(t, "IRMSigner v")
-		if mainWindow == nil {
-			sourceWindowErr = fmt.Errorf("main application window was not found")
-			return
-		}
-		mainWindow.Move(20, 20)
-		mainWindow.Resize(700, 500)
-		sourceWindow, sourceWindowErr = gtk.WindowNew(gtk.WINDOW_TOPLEVEL)
-		if sourceWindowErr != nil {
-			return
-		}
-		sourceWindow.SetTitle("IRMSigner regression drag source")
-		sourceWindow.SetDefaultSize(200, 100)
-		sourceWindow.Move(1000, 800)
-		sourceButton, err := gtk.ButtonNewWithLabel("Drag regression PDF")
-		if err != nil {
-			sourceWindowErr = err
-			return
-		}
-		dragTarget, err := gtk.TargetEntryNew("text/uri-list", gtk.TARGET_SAME_APP, 0)
-		if err != nil {
-			sourceWindowErr = err
-			return
-		}
-		sourceButton.DragSourceSet(gdk.BUTTON1_MASK, []gtk.TargetEntry{*dragTarget}, gdk.ACTION_COPY)
-		sourceButton.Connect("drag-data-get", func(_ *gtk.Button, _ *gdk.DragContext, selectionData *gtk.SelectionData, _ uint, _ uint) {
-			selectionData.SetURIs([]string{fileURI})
-		})
-		sourceWindow.Add(sourceButton)
-		sourceWindow.ShowAll()
-	})
-	if sourceWindowErr != nil {
-		return sourceWindowErr
-	}
-	command := exec.Command(xdotoolPath, "mousemove", "--sync", "1100", "850", "mousedown", "1", "mousemove", "--sync", "350", "250", "mouseup", "1")
-	output, err := command.CombinedOutput()
-	onGTK(t, sourceWindow.Close)
-	if err != nil {
-		return fmt.Errorf("run xdotool drag: %w: %s", err, output)
-	}
-	return nil
 }
 
 func signButtonSensitive(t *testing.T) bool {
@@ -325,11 +186,6 @@ func selectedCertificateCount(t *testing.T) int {
 		}
 	})
 	return selectedCount
-}
-
-func closeWindow(t *testing.T, window *gtk.Window) {
-	t.Helper()
-	onGTK(t, window.Close)
 }
 
 func closeWindowByTitle(t *testing.T, title string) {

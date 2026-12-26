@@ -55,23 +55,32 @@ func TestSignCustomFileReturnsCertNotFound(t *testing.T) {
 	assert.ErrorIs(t, err, model.ErrCertNotFound, "an unknown certificate must not be reported as a successful signature")
 }
 
-func TestGetPageSizeReturnsErrorForDamagedPDF(t *testing.T) {
-	cryptoService, err := cryptoservice.New(&model.Config{})
+func TestSignCustomFileRejectsDamagedPDF(t *testing.T) {
+	cryptoService, err := cryptoservice.New(&model.Config{
+		Font: filepath.Join(testRepositoryDir, "img/LiberationSans-Regular.ttf"),
+	})
 	require.NoError(t, err)
 	validPDF := buildRegressionPDF(t)
-	validPageWidth, validPageHeight, err := cryptoService.GetPageSize(validPDF, 1)
-	require.NoError(t, err, "the fixture should be a valid one-page PDF before damage")
-	assert.Equal(t, float64(612), validPageWidth)
-	assert.Equal(t, float64(792), validPageHeight)
 	damagedPDF := bytes.Replace(validPDF, []byte("/Root 1 0 R"), []byte("/Root 1x0 R"), 1)
-	require.NotEqual(t, validPDF, damagedPDF, "the fixture should corrupt the trailer root reference")
-	var pageSizeErr error
-
-	assert.NotPanics(t, func() {
-		_, _, pageSizeErr = cryptoService.GetPageSize(damagedPDF, 1)
-	}, "a badly damaged PDF must return an error instead of panicking")
-	assert.Error(t, pageSizeErr, "damaged PDF input must be rejected")
-	t.Logf("damaged PDF parsing error: %v", pageSizeErr)
+	require.NotEqual(t, validPDF, damagedPDF, "the fixture should contain the damaged trailer root reference")
+	inputPath := filepath.Join(t.TempDir(), "damaged.pdf")
+	require.NoError(t, os.WriteFile(inputPath, damagedPDF, 0o600))
+	gui := &fakeGUI{password: testSigningPassword}
+	logger := zerolog.Nop()
+	service := api.New(&logger, &model.Config{}, &certificateListingCryptoService{
+		CryptoService: cryptoService,
+		certificates:  []*model.Certificate{testCertificate()},
+	}, gui)
+	var signingError error
+	callDidNotPanic := assert.NotPanics(t, func() {
+		signingError = service.SignCustomFile(inputPath, testCertificateRecord.SerialNumber)
+	}, "SignCustomFile must recover from a damaged PDF")
+	if !callDidNotPanic {
+		return
+	}
+	require.Error(t, signingError)
+	assert.True(t, strings.HasPrefix(signingError.Error(), "can't read PDF"), "damaged PDF errors should identify the PDF read failure")
+	assert.Equal(t, 1, gui.passwordRequestCount, "the call should pass the PIN prompt before parsing the damaged PDF")
 }
 
 func TestSignCustomFileReturnsDiskFullError(t *testing.T) {
@@ -275,6 +284,15 @@ type fakeCryptoService struct {
 	signError      error
 }
 
+type certificateListingCryptoService struct {
+	model.CryptoService
+	certificates []*model.Certificate
+}
+
+func (service *certificateListingCryptoService) ListHardwareCertificates() ([]*model.Certificate, error) {
+	return service.certificates, nil
+}
+
 func (service *fakeCryptoService) ListHardwareCertificates() ([]*model.Certificate, error) {
 	return service.certificates, nil
 }
@@ -300,12 +318,14 @@ func (service *fakeCryptoService) SignPDF([]byte, *model.StampImage, *model.Sign
 }
 
 type fakeGUI struct {
-	password string
+	password             string
+	passwordRequestCount int
 }
 
 func (*fakeGUI) UpdateList([]*model.Certificate) {}
 
 func (gui *fakeGUI) RequestPass(string) string {
+	gui.passwordRequestCount++
 	if gui.password != "" {
 		return gui.password
 	}

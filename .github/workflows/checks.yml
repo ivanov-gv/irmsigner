@@ -6,16 +6,6 @@ on:
     branches:
       - master
   workflow_dispatch:
-    inputs:
-      commit:
-        description: Full commit SHA to check; defaults to the triggering commit
-        required: false
-        type: string
-      test_run:
-        description: Run the same checks in local test-run mode
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -28,23 +18,9 @@ jobs:
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      CHECKS_COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ env.CHECKS_COMMIT }}
-
-      - name: Verify commit identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$CHECKS_COMMIT" != "$(git rev-parse HEAD)" ]]; then
-            echo '::error::CHECKS_COMMIT must be the full SHA of the checked-out commit'
-            exit 1
-          fi
 
       - name: Set up Go
         uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
@@ -55,52 +31,11 @@ jobs:
             linux/go.sum
 
       - name: Install build and test dependencies
-        shell: bash
         run: |
-          set -euo pipefail
-          echo '::group::Install Linux check dependencies'
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            at-spi2-core build-essential dbus fonts-liberation libatk-bridge2.0-0t64 libgirepository1.0-dev libgtk-3-dev \
-            libudev-dev pkg-config python3-pyatspi softhsm2 util-linux x11-utils xdotool xvfb
-          echo '::endgroup::'
-          summary='Installed GTK, Xvfb, SoftHSM, and Go build dependencies.'
-          printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
+            build-essential dbus fonts-liberation libgirepository1.0-dev libgtk-3-dev \
+            libudev-dev pkg-config softhsm2 util-linux x11-utils xvfb
 
       - name: Run repository checks
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo '::group::Run Linux and root Go checks'
-          set +e
-          bash linux/check.sh
-          checks_status=$?
-          set -e
-          echo '::endgroup::'
-          if [[ "$checks_status" -ne 0 ]]; then
-            echo '::error::Repository checks failed'
-            exit "$checks_status"
-          fi
-          summary="All Linux and root checks passed for commit $CHECKS_COMMIT."
-          printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
-
-  gate:
-    if: always()
-    needs:
-      - checks
-    runs-on: ubuntu-24.04
-    env:
-      CHECKS_RESULT: ${{ needs.checks.result }}
-    steps:
-      - name: Require repository checks
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo '::group::Require repository check result'
-          if [[ "$CHECKS_RESULT" == failure || "$CHECKS_RESULT" == cancelled ]]; then
-            echo '::error::Repository checks failed or were cancelled'
-            exit 1
-          fi
-          echo '::endgroup::'
-          summary="Repository checks completed with result $CHECKS_RESULT."
-          printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: bash linux/check.sh

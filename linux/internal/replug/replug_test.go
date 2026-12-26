@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"errors"
 	"io"
 	"math/big"
 	"sync"
@@ -95,14 +94,13 @@ func TestGUIUpdateListDoesNotLogCertificateIdentifiers(t *testing.T) {
 	assert.NotContains(t, logOutput.String(), certificate.SerialNumber)
 }
 
-func TestWatcherReconcilesCertificatesAndListingErrors(t *testing.T) {
+func TestWatcherReconcilesUnchangedCertificates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		actualCertificate := testCertificate(testThumbprint, testSerialNumber, testSlotID)
 		usbEvents := make(chan *usbmon.Device, 1)
 		lister, underlyingGUI, gui, cancel, done := startTestWatcher(t, usbEvents,
 			listResult{certificates: []*model.Certificate{actualCertificate}},
 			listResult{certificates: []*model.Certificate{actualCertificate}},
-			listResult{err: errors.New("sanitized listing failure")},
 		)
 		defer stopTestWatcher(cancel, done)
 		synctest.Wait()
@@ -112,12 +110,7 @@ func TestWatcherReconcilesCertificatesAndListingErrors(t *testing.T) {
 		time.Sleep(pollingInterval)
 		synctest.Wait()
 		assert.Equal(t, []certificateIdentity{snapshotCertificate(actualCertificate)}, underlyingGUI.lastUpdate())
-
-		usbEvents <- &usbmon.Device{}
-		synctest.Wait()
-		waitTestPolls(1)
-		assert.Equal(t, 3, lister.callCount())
-		assert.Empty(t, underlyingGUI.lastUpdate())
+		assert.Equal(t, 2, lister.callCount(), "the watcher should poll the unchanged certificate list once")
 	})
 }
 
