@@ -20,6 +20,12 @@ cd linux && go build ./cmd/irmsigner && cd .. && ./linux/irmsigner
 
 Run from the repository root so `config.yml` and the `img/` directory are found, just as they are by the original application.
 
+## Checks
+
+- Run `bash linux/check.sh` from any directory to check Linux formatting, vet and test both modules, and build both programs.
+- The script prints one status line per step, shows command output only on failure, and exits non-zero if any check fails.
+- On Ubuntu, install `at-spi2-core build-essential dbus-daemon libatk-bridge2.0-0t64 libgtk-3-dev libudev-dev pkg-config python3-pyatspi util-linux x11-utils xdotool xvfb`; CI also installs `softhsm2` for token tests.
+
 ## Update after upstream changes
 
 Add the author's repository once, then merge and check the Linux module:
