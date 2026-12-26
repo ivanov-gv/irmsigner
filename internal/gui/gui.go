@@ -407,6 +407,7 @@ You will be asked for a password when IRMS portal requests signature.`)
 				g.fileName = ""
 				glib.IdleAdd(func() bool {
 					fileNameLabel.SetText(fileLabelDefaultText)
+					signBtn.SetSensitive(false)
 					return false
 				})
 				if err != nil {
