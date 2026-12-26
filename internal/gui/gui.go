@@ -226,6 +226,15 @@ func (g *gui) StartSpinner() (func(), error) {
 }
 
 func (g *gui) ShowMessage(text, status string) error {
+	return g.showMessage(text, status, func() {})
+}
+
+// ShowFatalError shows a message and closes the app after it.
+func (g *gui) ShowFatalError(text string) error {
+	return g.showMessage(text, "Fatal error", g.Stop)
+}
+
+func (g *gui) showMessage(text, status string, onClose func()) error {
 	glib.IdleAdd(func() bool {
 		win, err := gtk.WindowNew(gtk.WINDOW_TOPLEVEL)
 		if err != nil {
@@ -261,9 +270,7 @@ func (g *gui) ShowMessage(text, status string) error {
 		win.SetModal(true)
 		win.SetDefaultSize(250, 100)
 		win.SetTitle("IRMSigner " + status)
-		if status == "Fatal error" {
-			win.Connect("destroy", g.Stop)
-		}
+		win.Connect("destroy", onClose)
 		win.ShowAll()
 		return false
 	})
