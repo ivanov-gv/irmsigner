@@ -261,6 +261,9 @@ func (g *gui) ShowMessage(text, status string) error {
 		win.SetModal(true)
 		win.SetDefaultSize(250, 100)
 		win.SetTitle("IRMSigner " + status)
+		if status == "Fatal error" {
+			win.Connect("destroy", g.Stop)
+		}
 		win.ShowAll()
 		return false
 	})

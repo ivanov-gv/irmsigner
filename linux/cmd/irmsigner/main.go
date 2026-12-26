@@ -80,7 +80,7 @@ func main() {
 		case err = <-serverErrors:
 			log.Err(err).Msg("received server error")
 			signal.Reset()
-			gui.ShowMessage("IRMS portal can't connect. Is IRMSigner already running?\n"+err.Error(), "Error")
+			gui.ShowMessage("The port is taken, IRMS won't be able to connect.\nIs another instance of IRMSigner already running?\n\n"+err.Error(), "Fatal error")
 		case <-sig:
 			log.Info().Msg("received shutdown signal")
 			gui.Stop()
