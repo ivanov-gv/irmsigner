@@ -370,6 +370,7 @@ You will be asked for a password when IRMS portal requests signature.`)
 		}()
 
 		certSerial := ""
+		g.certSerial = ""
 
 		if sel.CountSelectedRows() != 1 {
 			// g.log.Error().Int("SelectedRows", sel.CountSelectedRows()).Msg("Unexpected selected rows count")
