@@ -79,7 +79,8 @@ func main() {
 			api.Close()
 		case err = <-serverErrors:
 			log.Err(err).Msg("received server error")
-			gui.Stop()
+			signal.Reset()
+			gui.ShowMessage("The port is taken, IRMS won't be able to connect.\nIs another instance of IRMSigner already running?\n\n"+err.Error(), "Fatal error")
 		case <-sig:
 			log.Info().Msg("received shutdown signal")
 			gui.Stop()
