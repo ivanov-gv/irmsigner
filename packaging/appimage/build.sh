@@ -14,8 +14,8 @@ case "$version" in
 esac
 
 script_path=$(readlink -f "$0")
-script_dir=$(CDPATH= cd -P "$(dirname "$script_path")" && pwd -P)
-repo_root=$(CDPATH= cd -P "$script_dir/../.." && pwd -P)
+script_dir=$(CDPATH='' cd -P "$(dirname "$script_path")" && pwd -P)
+repo_root=$(CDPATH='' cd -P "$script_dir/../.." && pwd -P)
 build_dir=$repo_root/build/appimage
 tools_dir=$build_dir/tools
 appdir=$build_dir/AppDir

@@ -3,14 +3,14 @@ set -eu
 
 appdir=${APPDIR:-}
 if [ -z "$appdir" ]; then
-	appdir=$(CDPATH= cd -P "$(dirname "$(readlink -f "$0")")" && pwd -P)
+	appdir=$(CDPATH='' cd -P "$(dirname "$(readlink -f "$0")")" && pwd -P)
 else
-	appdir=$(CDPATH= cd -P "$appdir" && pwd -P)
+	appdir=$(CDPATH='' cd -P "$appdir" && pwd -P)
 fi
 
 data_dir=${XDG_DATA_HOME:-$HOME/.local/share}/irmsigner
 umask 077
-mkdir -p -m 700 "$data_dir"
+mkdir -p "$data_dir"
 chmod 700 "$data_dir"
 cd "$data_dir"
 

@@ -12,7 +12,7 @@ assert_contains() {
 	fi
 }
 
-script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)
+script_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
 app_run="$script_dir/AppRun.sh"
 if [ ! -x "$app_run" ]; then
 	fail 'AppRun.sh must exist and be executable'
