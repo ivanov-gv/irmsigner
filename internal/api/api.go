@@ -79,7 +79,6 @@ func (a *api) updateCertList() ([]*model.Certificate, error) {
 
 	certs, err := a.crypto.ListHardwareCertificates()
 	if err != nil {
-		a.gui.UpdateList(nil)
 		return nil, err
 	}
 
