@@ -2,7 +2,6 @@ package regress
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1"
@@ -17,10 +16,11 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -82,28 +82,7 @@ func TestSignCustomFileRejectsDamagedPDF(t *testing.T) {
 }
 
 func TestSignCustomFileReturnsDiskFullError(t *testing.T) {
-	diskDirectory := os.Getenv("SMALL_DISK")
-	if diskDirectory == "" {
-		unshare, err := exec.LookPath("unshare")
-		if err != nil {
-			t.Skip("disk-full regression requires util-linux (unshare)")
-		}
-		diskDirectory = t.TempDir()
-		testBinary, err := filepath.Abs(os.Args[0])
-		require.NoError(t, err)
-		commandContext, cancelCommand := context.WithTimeout(context.Background(), time.Minute)
-		defer cancelCommand()
-		command := exec.CommandContext(commandContext, unshare, "-rm", "sh", "-c", `mount -t tmpfs -o size=64k tmpfs "$1" && SMALL_DISK="$1" "$2" -test.run '^TestSignCustomFileReturnsDiskFullError$' -test.timeout=45s -test.v`, "disk-full", diskDirectory, testBinary)
-		output, err := command.CombinedOutput()
-		outputText := strings.ToLower(string(output))
-		if err != nil && (strings.Contains(outputText, "operation not permitted") || strings.Contains(outputText, "permission denied")) {
-			t.Skipf("disk-full regression skipped: this system does not allow user namespaces (unshare output: %s)", strings.TrimSpace(string(output)))
-		}
-		require.NoError(t, err, "disk-full sandbox did not complete within one minute: %s", output)
-		return
-	}
-
-	inputPath := filepath.Join(diskDirectory, "input.pdf")
+	inputPath := filepath.Join(t.TempDir(), "input.pdf")
 	require.NoError(t, os.WriteFile(inputPath, []byte("sanitized damaged PDF"), 0o600))
 	cryptoService := &fakeCryptoService{
 		certificates:   []*model.Certificate{testCertificate()},
@@ -112,9 +91,31 @@ func TestSignCustomFileReturnsDiskFullError(t *testing.T) {
 	logger := zerolog.Nop()
 	service := api.New(&logger, &model.Config{}, cryptoService, &fakeGUI{password: testSigningPassword})
 
-	err := service.SignCustomFile(inputPath, testCertificateRecord.SerialNumber)
+	var originalFileSizeLimit syscall.Rlimit
+	require.NoError(t, syscall.Getrlimit(syscall.RLIMIT_FSIZE, &originalFileSizeLimit))
+	fileSizeLimit := originalFileSizeLimit
+	fileSizeLimit.Cur = min(fileSizeLimit.Cur, uint64(64*1024))
+	var signingError error
+	func() {
+		wasFileSizeSignalIgnored := signal.Ignored(syscall.SIGXFSZ)
+		signal.Ignore(syscall.SIGXFSZ)
+		defer func() {
+			if wasFileSizeSignalIgnored {
+				signal.Ignore(syscall.SIGXFSZ)
+			} else {
+				signal.Reset(syscall.SIGXFSZ)
+			}
+		}()
+		require.NoError(t, syscall.Setrlimit(syscall.RLIMIT_FSIZE, &fileSizeLimit))
+		defer func() {
+			if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &originalFileSizeLimit); err != nil {
+				t.Errorf("syscall.Setrlimit [resource='%d']: %v", syscall.RLIMIT_FSIZE, err)
+			}
+		}()
+		signingError = service.SignCustomFile(inputPath, testCertificateRecord.SerialNumber)
+	}()
 
-	assert.Error(t, err, "writing a signed PDF larger than the available filesystem must fail")
+	assert.ErrorIs(t, signingError, syscall.EFBIG, "writing a signed PDF past RLIMIT_FSIZE must report a file-too-large error")
 }
 
 func TestPortalReturnsSignedDocumentWhenReadOnly(t *testing.T) {
@@ -123,7 +124,7 @@ func TestPortalReturnsSignedDocumentWhenReadOnly(t *testing.T) {
 		signedDocument: []byte(testExpectedSignedDocument),
 	}
 	enterReadOnlyTestDirectory(t)
-	address := startTestAPIServer(t, cryptoService, &fakeGUI{password: testSigningPassword})
+	address := startTestAPIServer(t, cryptoService, &passwordBypassGUI{GUI: applicationGUI})
 	response, err := postSignRequest(t, address)
 	require.NoError(t, err)
 	defer response.Body.Close()
@@ -141,22 +142,9 @@ func TestPortalReturnsSignedDocumentWhenReadOnly(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []byte(testExpectedSignedDocument), signedDocument)
 	}
-}
-
-func TestPortalLocalCopyFailureShowsWindow(t *testing.T) {
-	cryptoService := &fakeCryptoService{
-		certificates:   []*model.Certificate{testCertificate()},
-		signedDocument: []byte(testExpectedSignedDocument),
-	}
-	enterReadOnlyTestDirectory(t)
-	address := startTestAPIServer(t, cryptoService, &passwordBypassGUI{GUI: applicationGUI})
-	response, err := postSignRequest(t, address)
-	require.NoError(t, err)
-	defer response.Body.Close()
-	assert.Equal(t, http.StatusOK, response.StatusCode, "the signed document should still be returned when the local copy cannot be written")
 	assert.Eventually(t, func() bool {
 		return windowContainingText(t, "permission denied") != nil
-	}, 3*time.Second, 20*time.Millisecond, "a failed local copy should be shown in a window")
+	}, 3*time.Second, 20*time.Millisecond, "a failed local copy should be shown while the signed document is returned")
 	closeWindowByTitle(t, "IRMSigner Error")
 }
 

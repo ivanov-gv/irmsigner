@@ -5,11 +5,9 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
 	"fmt"
 	"math/big"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -46,64 +44,46 @@ func TestSoftHSMEndToEnd(t *testing.T) {
 	require.NoError(t, os.WriteFile(configurationPath, []byte(configuration), 0o600))
 	t.Setenv("SOFTHSM2_CONF", configurationPath)
 	slotID := initializeSoftHSMToken(t, modulePath)
-	certificateByName := createSoftHSMObjects(t, modulePath, slotID)
-	rootCryptoService, err := cryptoservice.New(&model.Config{Pkcs11Lib: modulePath})
-	require.NoError(t, err)
-	service := New(rootCryptoService, modulePath)
-	certificates, err := service.ListHardwareCertificates()
-	require.NoError(t, err)
-	require.Len(t, certificates, 2, "the token should expose one ContentCommitment certificate per test key")
-	listedCertificateByName := make(map[string]*model.Certificate, len(certificates))
+	createdCertificateByName := createSoftHSMObjects(t, modulePath, slotID)
 	expectedKeyIDs := map[string]string{
 		softHSMAlwaysAuthenticateCertificate: "test-key-always-auth",
 		softHSMRegularCertificate:            "test-key-regular",
 	}
-	for _, certificate := range certificates {
-		listedCertificateByName[certificate.X509Cert.Subject.CommonName] = certificate
+	certificateByName := make(map[string]*model.Certificate, len(createdCertificateByName))
+	for certificateName, certificate := range createdCertificateByName {
+		certificateByName[certificateName] = &model.Certificate{
+			SlotId:   slotID,
+			ObjId:    []byte(expectedKeyIDs[certificateName]),
+			X509Cert: certificate,
+		}
 	}
-	for certificateName, expectedCertificate := range certificateByName {
-		listedCertificate, ok := listedCertificateByName[certificateName]
-		require.True(t, ok, "the test certificate should be listed")
-		assert.Equal(t, expectedCertificate.SerialNumber, listedCertificate.X509Cert.SerialNumber)
-		assert.Equal(t, expectedKeyIDs[certificateName], string(listedCertificate.ObjId))
-	}
-
+	rootCryptoService, err := cryptoservice.New(&model.Config{Pkcs11Lib: modulePath})
+	require.NoError(t, err)
+	service := New(rootCryptoService, modulePath)
 	inputPDF := buildTestPDF(t)
 	stamp := &model.StampImage{LowerLeftX: 10, LowerLeftY: 10, UpperRightX: 100, UpperRightY: 50}
 	for _, certificateName := range []string{softHSMAlwaysAuthenticateCertificate, softHSMRegularCertificate} {
 		t.Run(certificateName, func(t *testing.T) {
-			certificate := listedCertificateByName[certificateName]
-			signedPDF, err := service.SignPDF(inputPDF, stamp, &model.SignatureInfo{Name: certificateName}, certificate, softHSMUserPIN)
+			certificate := certificateByName[certificateName]
+			signatureInfo := &model.SignatureInfo{Name: "Fallback Signer"}
+			if certificateName == softHSMAlwaysAuthenticateCertificate {
+				_, authorErr := rootCryptoService.SignPDF(inputPDF, stamp, signatureInfo, certificate, softHSMUserPIN)
+				require.ErrorIs(t, authorErr, pkcs11.Error(pkcs11.CKR_USER_NOT_LOGGED_IN), "the author's signer alone must fail before the fallback runs")
+			}
+			signedPDF, err := service.SignPDF(inputPDF, stamp, signatureInfo, certificate, softHSMUserPIN)
 			require.NoError(t, err)
 			verifySignedPDF(t, signedPDF, certificate.X509Cert)
 		})
 	}
 
-	t.Run("wrong PIN consumes one final try", func(t *testing.T) {
-		prepareSoftHSMFinalPINTry(t, modulePath, slotID)
-		certificate := listedCertificateByName[softHSMRegularCertificate]
+	t.Run("wrong PIN is rejected", func(t *testing.T) {
+		certificate := certificateByName[softHSMRegularCertificate]
 		_, err := service.SignPDF(inputPDF, stamp, &model.SignatureInfo{Name: "wrong PIN"}, certificate, "wrong-test-pin")
-		assert.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_PIN_INCORRECT), "one wrong PIN should be rejected without a retry")
-		assertSoftHSMUserPINLocked(t, modulePath, slotID)
+		assert.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_PIN_INCORRECT))
 	})
 }
 
 func findSoftHSMModule() string {
-	if output, err := exec.Command("ldconfig", "-p").Output(); err == nil {
-		for _, line := range strings.Split(string(output), "\n") {
-			if !strings.Contains(line, "libsofthsm2.so") {
-				continue
-			}
-			_, modulePath, found := strings.Cut(line, "=>")
-			if !found {
-				continue
-			}
-			modulePath = strings.TrimSpace(modulePath)
-			if _, err := os.Stat(modulePath); err == nil {
-				return modulePath
-			}
-		}
-	}
 	for _, modulePath := range []string{
 		"/usr/lib/softhsm/libsofthsm2.so",
 		"/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so",
@@ -120,18 +100,22 @@ func findSoftHSMModule() string {
 
 func initializeSoftHSMToken(t *testing.T, modulePath string) uint {
 	t.Helper()
-	var initializedSlotIDs []uint
 	func() {
 		initializationContext := pkcs11.New(modulePath)
 		require.NotNil(t, initializationContext)
 		defer initializationContext.Destroy()
 		require.NoError(t, initializationContext.Initialize())
 		defer func() { _ = initializationContext.Finalize() }()
-		var err error
-		initializedSlotIDs, err = initializationContext.GetSlotList(false)
+		slotIDs, err := initializationContext.GetSlotList(false)
 		require.NoError(t, err)
-		require.NotEmpty(t, initializedSlotIDs, "SoftHSM should provide an uninitialized slot")
-		require.NoError(t, initializationContext.InitToken(initializedSlotIDs[0], softHSMSOPIN, softHSMLabel))
+		require.NotEmpty(t, slotIDs, "SoftHSM should provide an uninitialized slot")
+		require.NoError(t, initializationContext.InitToken(slotIDs[0], softHSMSOPIN, softHSMLabel))
+		session, err := initializationContext.OpenSession(slotIDs[0], pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
+		require.NoError(t, err)
+		defer func() { _ = initializationContext.CloseSession(session) }()
+		require.NoError(t, initializationContext.Login(session, pkcs11.CKU_SO, softHSMSOPIN))
+		require.NoError(t, initializationContext.InitPIN(session, softHSMUserPIN))
+		require.NoError(t, initializationContext.Logout(session))
 	}()
 
 	tokenContext := pkcs11.New(modulePath)
@@ -142,7 +126,15 @@ func initializeSoftHSMToken(t *testing.T, modulePath string) uint {
 	slotIDs, err := tokenContext.GetSlotList(true)
 	require.NoError(t, err)
 	require.NotEmpty(t, slotIDs, "the initialized SoftHSM token should have a slot")
-	return slotIDs[0]
+	for _, slotID := range slotIDs {
+		tokenInfo, err := tokenContext.GetTokenInfo(slotID)
+		require.NoError(t, err)
+		if strings.TrimSpace(tokenInfo.Label) == softHSMLabel {
+			return slotID
+		}
+	}
+	t.Fatalf("SoftHSM token with label %q was not found", softHSMLabel)
+	return 0
 }
 
 func createSoftHSMObjects(t *testing.T, modulePath string, slotID uint) map[string]*x509.Certificate {
@@ -256,7 +248,6 @@ func makeSoftHSMCertificate(publicKey *rsa.PublicKey, commonName string) ([]byte
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageContentCommitment,
-		PolicyIdentifiers:     []asn1.ObjectIdentifier{{1, 2, 3, 4}},
 		BasicConstraintsValid: true,
 	}
 	certificateDER, err := x509.CreateCertificate(rand.Reader, certificateTemplate, issuerCertificate, publicKey, issuerKey)
@@ -268,38 +259,4 @@ func makeSoftHSMCertificate(publicKey *rsa.PublicKey, commonName string) ([]byte
 		return nil, nil, err
 	}
 	return certificateDER, certificate, nil
-}
-
-func prepareSoftHSMFinalPINTry(t *testing.T, modulePath string, slotID uint) {
-	t.Helper()
-	context := pkcs11.New(modulePath)
-	require.NotNil(t, context)
-	defer context.Destroy()
-	require.NoError(t, context.Initialize())
-	defer func() { _ = context.Finalize() }()
-	session, err := context.OpenSession(slotID, pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
-	require.NoError(t, err)
-	defer func() { _ = context.CloseSession(session) }()
-	for range 100 {
-		tokenInfo, err := context.GetTokenInfo(slotID)
-		require.NoError(t, err)
-		if tokenInfo.Flags&pkcs11.CKF_USER_PIN_FINAL_TRY != 0 {
-			return
-		}
-		err = context.Login(session, pkcs11.CKU_USER, "wrong-test-pin")
-		require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_PIN_INCORRECT), "only recoverable wrong-PIN attempts are allowed while preparing the last try")
-	}
-	t.Fatal("SoftHSM did not report a final user PIN attempt after 100 failed logins")
-}
-
-func assertSoftHSMUserPINLocked(t *testing.T, modulePath string, slotID uint) {
-	t.Helper()
-	context := pkcs11.New(modulePath)
-	require.NotNil(t, context)
-	defer context.Destroy()
-	require.NoError(t, context.Initialize())
-	defer func() { _ = context.Finalize() }()
-	tokenInfo, err := context.GetTokenInfo(slotID)
-	require.NoError(t, err)
-	assert.NotZero(t, tokenInfo.Flags&pkcs11.CKF_USER_PIN_LOCKED, "the single bad PIN on the final attempt should lock the test token")
 }

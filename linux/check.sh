@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ubuntu packages: build-essential dbus-daemon fonts-liberation git libgirepository1.0-dev libgtk-3-dev libudev-dev pkg-config util-linux x11-utils xvfb
+# Ubuntu packages: build-essential dbus-daemon fonts-liberation git libgirepository1.0-dev libgtk-3-dev libudev-dev pkg-config x11-utils xvfb
 # Go 1.25.1 or newer is required; see go.mod.
 # Optional: softhsm2 enables the token end-to-end test.
 set -euo pipefail
@@ -45,7 +45,28 @@ step 'Build Linux IRMSigner' go -C linux build -o "$build_directory/irmsigner-li
 # internal/sign does not build against the upstream pdfsign API.
 step 'Root vet' bash -c 'go vet $(go list ./... | sed "/\/internal\/sign$/d")'
 step 'Linux vet' go -C linux vet ./...
-step 'Root tests' dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GIO_USE_VFS=local go test -count=1 -race -timeout 3m ./internal/api ./internal/config ./internal/cryptoservice ./internal/gui ./cmd/...
+step 'Root tests' dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GIO_USE_VFS=local go test -count=1 -race -timeout 3m -v ./internal/api ./internal/config ./internal/cryptoservice ./internal/gui ./cmd/...
 step 'Linux tests' dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GIO_USE_VFS=local go -C linux test -count=1 -race -timeout 3m -v ./...
-printf 'SoftHSM test result:\n'
-grep -E 'SoftHSM2 shared library|--- SKIP: TestSoftHSMEndToEnd' "$build_directory/Linux tests.log" || true
+printf 'Skipped tests:\n'
+awk '
+	/^=== RUN[[:space:]]+/ {
+		current_test_output = ""
+		current_test = $0
+		sub(/^=== RUN[[:space:]]+/, "", current_test)
+		next
+	}
+	current_test != "" && /^[[:space:]]/ {
+		current_test_output = current_test_output $0 ORS
+		next
+	}
+	/^--- SKIP:/ {
+		print
+		if (current_test_output != "") printf "%s", current_test_output
+		found = 1
+		current_test = ""
+		current_test_output = ""
+		next
+	}
+	/^--- (PASS|FAIL):/ { current_test = ""; current_test_output = "" }
+	END { if (!found) print "No tests were skipped." }
+' "$build_directory/Root tests.log" "$build_directory/Linux tests.log"

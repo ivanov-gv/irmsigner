@@ -22,9 +22,9 @@ Run from the repository root so `config.yml` and the `img/` directory are found,
 
 ## Checks
 
-- Run `bash linux/check.sh` from any directory to check Linux formatting, vet and test both modules, and build both programs.
-- The script runs checks sequentially, shows command output on failure, stops at the first failure, and prints the SoftHSM test skip at the end when unavailable.
-- On Ubuntu, install `build-essential dbus-daemon fonts-liberation git libgirepository1.0-dev libgtk-3-dev libudev-dev pkg-config util-linux x11-utils xvfb` and Go 1.25.1 or newer; `softhsm2` enables the token end-to-end test.
+- Run `bash linux/check.sh` from any directory to check Linux formatting, vet and test both modules, and build both programs. Root vet and tests omit the author's `internal/sign` package because its tests do not build against the current upstream `pdfsign` API.
+- The script runs checks sequentially, shows command output on failure, stops at the first failure, and prints every skipped test with its reason at the end (or reports that none were skipped).
+- On Ubuntu, install `build-essential dbus-daemon fonts-liberation git libgirepository1.0-dev libgtk-3-dev libudev-dev pkg-config x11-utils xvfb` and Go 1.25.1 or newer; `softhsm2` enables the token end-to-end test.
 - Manual GUI checks remain: dropping a file, preserving `+` in its filename, and verifying “Sign file” after signing and after refreshing the certificate list.
 
 ## Update after upstream changes
