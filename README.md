@@ -66,3 +66,7 @@ log_requests:     true                               # save incoming requests in
 * libudev-dev
 * opensc-pkcs11 >= 0.26.1 - critical, earlier versions are bugged and totally unusable
 * OR SafenetAuthenticationClient >= 10.9
+
+## Linux AppImage
+
+The x86_64 AppImage needs a host PKCS#11 driver, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, or Fedora 36), and X11 or XWayland. Make the file executable with `chmod +x irmsigner-<version>-linux-x86_64.AppImage` and run it. The first run creates `${XDG_DATA_HOME:-$HOME/.local/share}/irmsigner/config.yml`; change `pkcs11_lib` there to select a driver, or delete the file to detect the installed driver again. Portal signatures are copied to the data folder, while dropped files are saved next to the original.

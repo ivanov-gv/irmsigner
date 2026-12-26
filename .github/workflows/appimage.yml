@@ -1,0 +1,198 @@
+name: ci-appimage
+
+on:
+  pull_request:
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'config.yml'
+      - 'COPYING'
+      - 'internal/sign/LICENSE'
+      - 'img/**'
+      - 'packaging/appimage/**'
+      - '.github/workflows/appimage.yml'
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit SHA to build; defaults to the triggering commit
+        required: false
+        type: string
+      test_run:
+        description: Run the same CI checks in local test-run mode
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    runs-on: ubuntu-22.04
+    outputs:
+      appimage_version: ${{ steps.verify_commit.outputs.version }}
+    env:
+      APPIMAGE_VERSION: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ env.APPIMAGE_VERSION }}
+
+      - name: Verify commit identity
+        id: verify_commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$APPIMAGE_VERSION" != "$(git rev-parse HEAD)" ]]; then
+            echo '::error::APPIMAGE_VERSION must be the full SHA of the checked-out commit'
+            exit 1
+          fi
+          echo "version=$APPIMAGE_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install build and smoke-test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '::group::Install AppImage dependencies'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl dbus file fonts-liberation libgirepository1.0-dev \
+            libgtk-3-dev librsvg2-dev libudev-dev opensc pcscd shellcheck xvfb
+          echo '::endgroup::'
+          summary='Installed AppImage build and smoke-test dependencies.'
+          printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check AppRun and shell scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '::group::Shell checks and AppRun regression test'
+          for shell_script in packaging/appimage/*.sh; do
+            sh -n "$shell_script"
+          done
+          shellcheck packaging/appimage/*.sh
+          sh packaging/appimage/apprun_test.sh
+          echo '::endgroup::'
+          summary='Shell checks and AppImage packaging regression tests passed.'
+          printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          packaging/appimage/build.sh "$APPIMAGE_VERSION"
+          summary="Built the AppImage for commit $APPIMAGE_VERSION."
+          printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Start PC/SC socket activation
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl start pcscd.socket
+          summary='Started PC/SC socket activation before the AppImage smoke test.'
+          printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke-test the built AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          appimage="build/appimage/irmsigner-${APPIMAGE_VERSION}-linux-x86_64.AppImage"
+          packaging/appimage/smoke.sh "$appimage"
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: irmsigner-${{ env.APPIMAGE_VERSION }}-linux-x86_64
+          path: build/appimage/irmsigner-${{ env.APPIMAGE_VERSION }}-linux-x86_64.AppImage
+          if-no-files-found: error
+
+  container-smoke:
+    needs: appimage
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian
+            image: debian@sha256:89752e4ca018819124905ecbc6990f385c0e2aab3b7cf7ccb104d7ad3fc5ab5b
+          - distro: fedora
+            image: fedora@sha256:3a515a26e06ffe17847b46f2f71a45140180ba2e39206d9c83fde648f0767cad
+    container:
+      image: ${{ matrix.image }}
+    env:
+      APPIMAGE_VERSION: ${{ needs.appimage.outputs.appimage_version }}
+      DISTRO: ${{ matrix.distro }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ env.APPIMAGE_VERSION }}
+
+      - name: Download AppImage artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: irmsigner-${{ env.APPIMAGE_VERSION }}-linux-x86_64
+          path: build/appimage
+
+      - name: Install Debian desktop smoke-test dependencies
+        if: env.DISTRO == 'debian'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '::group::Install Debian desktop dependencies'
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            curl dbus fonts-liberation opensc pcscd xvfb
+          echo '::endgroup::'
+          summary='Installed Debian desktop smoke-test dependencies.'
+          printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Fedora desktop smoke-test dependencies
+        if: env.DISTRO == 'fedora'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '::group::Install Fedora desktop dependencies'
+          dnf install -y --setopt=install_weak_deps=False \
+            curl dbus-daemon liberation-sans-fonts opensc pcsc-lite pcsc-lite-ccid \
+            xorg-x11-server-Xvfb
+          echo '::endgroup::'
+          summary='Installed Fedora desktop smoke-test dependencies.'
+          printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke-test AppImage in clean desktop container
+        shell: bash
+        run: packaging/appimage/smoke.sh "build/appimage/irmsigner-${APPIMAGE_VERSION}-linux-x86_64.AppImage"
+
+  gate:
+    if: always()
+    runs-on: ubuntu-22.04
+    needs:
+      - appimage
+      - container-smoke
+    env:
+      APPIMAGE_RESULT: ${{ needs.appimage.result }}
+      CONTAINER_SMOKE_RESULT: ${{ needs.container-smoke.result }}
+    steps:
+      - name: Require all AppImage checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '::group::Check AppImage job results'
+          if [[ "$APPIMAGE_RESULT" == failure || "$APPIMAGE_RESULT" == cancelled || \
+                "$CONTAINER_SMOKE_RESULT" == failure || "$CONTAINER_SMOKE_RESULT" == cancelled ]]; then
+            echo '::error::An AppImage check failed or was cancelled'
+            exit 1
+          fi
+          echo '::endgroup::'
+          summary="AppImage checks: build=$APPIMAGE_RESULT, distro-smoke=$CONTAINER_SMOKE_RESULT."
+          printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
