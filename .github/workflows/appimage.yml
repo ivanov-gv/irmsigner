@@ -1,0 +1,150 @@
+name: ci-appimage
+
+on:
+  pull_request:
+    paths:
+      - '**.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'config.yml'
+      - 'img/**'
+      - 'packaging/appimage/**'
+      - '.github/workflows/appimage.yml'
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit SHA to build; defaults to the triggering commit
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    runs-on: ubuntu-22.04
+    env:
+      APPIMAGE_VERSION: ${{ inputs.commit || github.sha }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+
+      - name: Verify commit identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$APPIMAGE_VERSION" != "$(git rev-parse HEAD)" ]]; then
+            echo '::error::APPIMAGE_VERSION must be the full SHA of the checked-out commit'
+            exit 1
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install build and smoke-test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '::group::Install AppImage dependencies'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl file libgirepository1.0-dev libgtk-3-dev \
+            librsvg2-dev libudev-dev opensc shellcheck xauth xvfb
+          echo '::endgroup::'
+
+      - name: Check AppRun and shell scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '::group::Shell checks and AppRun regression test'
+          for shell_script in packaging/appimage/*.sh; do
+            sh -n "$shell_script"
+          done
+          shellcheck packaging/appimage/*.sh
+          sh packaging/appimage/apprun_test.sh
+          echo '::endgroup::'
+
+      - name: Build AppImage
+        shell: bash
+        run: packaging/appimage/build.sh "$APPIMAGE_VERSION"
+
+      - name: Smoke-test the built AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          appimage="build/appimage/irmsigner-${APPIMAGE_VERSION}-linux-x86_64.AppImage"
+          temporary_dir=$(mktemp -d)
+          temporary_home="$temporary_dir/home"
+          app_log="$temporary_dir/app.log"
+          mkdir -p "$temporary_home"
+          app_pid=
+          cleanup() {
+            if [ -n "$app_pid" ]; then
+              kill "$app_pid" 2>/dev/null || true
+              wait "$app_pid" 2>/dev/null || true
+            fi
+            rm -rf "$temporary_dir"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          HOME="$temporary_home" \
+            XDG_DATA_HOME="$temporary_home/.local/share" \
+            xvfb-run -a "$appimage" --appimage-extract-and-run >"$app_log" 2>&1 &
+          app_pid=$!
+
+          http_status=
+          attempt=0
+          while [ "$attempt" -lt 60 ]; do
+            http_status=$(curl --silent --show-error --output /dev/null \
+              --write-out '%{http_code}' --connect-timeout 1 --max-time 2 \
+              http://127.0.0.1:8984/api/certificates || true)
+            case "$http_status" in
+              [1-5][0-9][0-9])
+                break
+                ;;
+            esac
+            if ! kill -0 "$app_pid" 2>/dev/null; then
+              cat "$app_log"
+              echo '::error::AppImage exited before its HTTP API became available'
+              exit 1
+            fi
+            attempt=$((attempt + 1))
+            sleep 1
+          done
+          case "$http_status" in
+            [1-5][0-9][0-9]) ;;
+            *)
+              cat "$app_log"
+              echo '::error::AppImage HTTP API did not respond within 60 seconds'
+              exit 1
+              ;;
+          esac
+
+          config_file="$temporary_home/.local/share/irmsigner/config.yml"
+          if [ ! -f "$config_file" ] || ! grep -Eq '^pkcs11_lib: "/.*\.so"$' "$config_file"; then
+            cat "$app_log"
+            echo '::error::AppImage did not create config.yml with an absolute PKCS#11 driver path'
+            exit 1
+          fi
+          driver_path=$(sed -n 's/^pkcs11_lib: "\(.*\)"$/\1/p' "$config_file")
+          if [ ! -f "$driver_path" ]; then
+            cat "$app_log"
+            echo '::error::AppImage config points to a missing host PKCS#11 driver'
+            exit 1
+          fi
+
+          summary="AppImage smoke test passed: HTTP $http_status; host driver configured at $driver_path."
+          printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: irmsigner-${{ env.APPIMAGE_VERSION }}-linux-x86_64
+          path: build/appimage/irmsigner-${{ env.APPIMAGE_VERSION }}-linux-x86_64.AppImage
+          if-no-files-found: error

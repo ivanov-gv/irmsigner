@@ -66,3 +66,7 @@ log_requests:     true                               # save incoming requests in
 * libudev-dev
 * opensc-pkcs11 >= 0.26.1 - critical, earlier versions are bugged and totally unusable
 * OR SafenetAuthenticationClient >= 10.9
+
+## Linux AppImage
+
+The x86_64 Linux build is named `irmsigner-<version>-linux-x86_64.AppImage`. Install a PKCS#11 driver on the host, make the downloaded AppImage executable with `chmod +x irmsigner-<version>-linux-x86_64.AppImage`, and run it. On first start, it creates `config.yml` under `${XDG_DATA_HOME:-$HOME/.local/share}/irmsigner`, selecting SafeNet before OpenSC; if no driver is found, it leaves the config absent and retries on the next start. Existing config is preserved, and signed files are written in this data directory.

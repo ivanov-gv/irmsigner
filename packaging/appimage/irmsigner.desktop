@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=IRMSigner
+Comment=Sign documents with a hardware token
+Exec=irmsigner
+Icon=irmsigner_icon
+Terminal=false
+Categories=Office;
