@@ -144,6 +144,7 @@ func (a *api) SignFile(ctx *gin.Context) {
 	data, err = a.crypto.SignPDF(data, stamp, signInfo, cert, pass)
 	if err != nil {
 		a.log.Err(err).Msg("Sign failed")
+		a.gui.ShowMessage(err.Error(), "Error")
 		a.abortWithError(ctx, http.StatusInternalServerError, err)
 		return
 	}
