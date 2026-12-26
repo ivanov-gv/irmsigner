@@ -20,19 +20,22 @@ if [ ! -e config.yml ] && [ ! -L config.yml ]; then
 	if [ -n "$driver_root" ]; then
 		driver_root=${driver_root%/}
 	fi
-	driver_path=
+	driver_path=''
 	for driver_name in libeToken.so opensc-pkcs11.so; do
 		for driver_directory in \
-			/usr/lib \
 			/usr/lib64 \
+			/usr/lib64/pkcs11 \
 			/usr/lib/x86_64-linux-gnu \
-			/usr/lib/pkcs11 \
 			/usr/lib/x86_64-linux-gnu/pkcs11 \
-			/usr/lib64/pkcs11; do
+			/usr/lib \
+			/usr/lib/pkcs11; do
 			candidate=${driver_root}${driver_directory}/${driver_name}
 			if [ -f "$candidate" ]; then
-				driver_path=$candidate
-				break
+				elf_header=$(od -An -t x1 -N 5 "$candidate" | tr -d '[:space:]')
+				if [ "$elf_header" = 7f454c4602 ]; then
+					driver_path=$candidate
+					break
+				fi
 			fi
 		done
 		if [ -n "$driver_path" ]; then
@@ -49,16 +52,6 @@ EOF
 	else
 		printf '%s\n' 'IRMSigner: no SafeNet (libeToken.so) or OpenSC (opensc-pkcs11.so) PKCS#11 driver found; install a driver to create config.yml.' >&2
 	fi
-fi
-
-if [ -f "$appdir/apprun-hooks/linuxdeploy-plugin-gtk.sh" ]; then
-	export APPDIR="$appdir"
-	# The GTK hook is Bash-generated; source it in a child to keep AppRun POSIX sh.
-	exec bash -c '
-		set -e
-		. "$APPDIR/apprun-hooks/linuxdeploy-plugin-gtk.sh"
-		exec "$APPDIR/usr/bin/irmsigner" "$@"
-	' irmsigner "$@"
 fi
 
 exec "$appdir/usr/bin/irmsigner" "$@"
