@@ -3,43 +3,33 @@ package cryptoservice
 import (
 	"bytes"
 	"crypto"
-	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/ThalesGroup/crypto11"
 	"github.com/digitorus/pdf"
 	// "github.com/digitorus/pdfsign/sign"
 	"github.com/fogleman/gg"
 	"github.com/miekg/pkcs11"
-	"github.com/rs/zerolog/log"
 
 	"github.com/mannulus-immortalis/irmsigner/internal/model"
 	"github.com/mannulus-immortalis/irmsigner/internal/sign"
 )
 
-const KeyUsageContentCommitment = 1
+const (
+	KeyUsageContentCommitment = 1
+)
 
 type cryptoservice struct {
-	cfg       *model.Config
-	newPKCS11 func(string) pkcs11Context
-	mu        sync.Mutex // serializes PKCS#11 library initialization and finalization
+	cfg *model.Config
+	mu  sync.Mutex
 }
 
 func New(cfg *model.Config) (*cryptoservice, error) {
-	return &cryptoservice{
-		cfg: cfg,
-		newPKCS11: func(path string) pkcs11Context {
-			p := pkcs11.New(path)
-			if p == nil {
-				return nil
-			}
-			return p
-		},
-	}, nil
+	return &cryptoservice{cfg: cfg}, nil
 }
 
 // ListHardwareCertificates lists all available certificates
@@ -143,15 +133,11 @@ func (c *cryptoservice) SignPDF(data []byte, stamp *model.StampImage, signInfo *
 	defer c.mu.Unlock()
 
 	// find signer
-	signer, err := c.getSigner(cert, password)
+	signer, tokenCtx, err := c.getSigner(cert, password)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if closeErr := signer.Close(); closeErr != nil {
-			log.Error().Err(fmt.Errorf("SignPDF signer.Close [slot='%d']: %w", cert.SlotId, closeErr)).Send()
-		}
-	}()
+	defer tokenCtx.Close()
 
 	// input data reader
 	bytesReader := bytes.NewReader(data)
@@ -193,36 +179,34 @@ func (c *cryptoservice) SignPDF(data []byte, stamp *model.StampImage, signInfo *
 	return bytesWriter.Bytes(), nil
 }
 
-// getSigner prepares hardware signer. Call signer.Close() when done
-func (c *cryptoservice) getSigner(cert *model.Certificate, password string) (*pkcs11Signer, error) {
+// getSigner prepares hardware signer. Call tokenCtx.Close() when done
+func (c *cryptoservice) getSigner(cert *model.Certificate, password string) (crypto11.SignerDecrypter, *crypto11.Context, error) {
 	if password == "" {
-		return nil, model.ErrPasswordRequired
+		return nil, nil, model.ErrPasswordRequired
 	}
-	publicKey, ok := cert.X509Cert.PublicKey.(*rsa.PublicKey)
-	if !ok {
-		return nil, fmt.Errorf("%w [publicKey='%T']", ErrUnsupportedKeyType, cert.X509Cert.PublicKey)
+
+	// prepare hardware signer
+	slotId := int(cert.SlotId)
+	tokenCtx, err := crypto11.Configure(&crypto11.Config{
+		Path:       c.cfg.Pkcs11Lib,
+		SlotNumber: &slotId,
+		Pin:        password,
+	})
+	if err != nil {
+		return nil, nil, err
 	}
-	p := c.newPKCS11(c.cfg.Pkcs11Lib)
-	if p == nil {
-		return nil, fmt.Errorf("pkcs11.New [path='%s']: failed to load PKCS11 library", c.cfg.Pkcs11Lib)
+
+	signer, err := tokenCtx.FindRSAKeyPair(cert.ObjId, nil)
+	if err != nil {
+		tokenCtx.Close()
+		return nil, nil, err
 	}
-	if err := p.Initialize(); err != nil {
-		p.Destroy()
-		return nil, fmt.Errorf("p.Initialize [path='%s']: %w", c.cfg.Pkcs11Lib, err)
+
+	if signer == nil {
+		tokenCtx.Close()
+		return nil, nil, model.ErrNotFound
 	}
-	signer := &pkcs11Signer{
-		p:         p,
-		slot:      cert.SlotId,
-		pin:       password,
-		publicKey: publicKey,
-	}
-	if err := signer.open(cert.ObjId); err != nil {
-		if closeErr := signer.Close(); closeErr != nil {
-			return nil, errors.Join(err, closeErr)
-		}
-		return nil, err
-	}
-	return signer, nil
+	return newContextLoginSigner(signer, c.cfg.Pkcs11Lib, cert, password), tokenCtx, err
 }
 
 func (c *cryptoservice) MakeIRMSStamp(text []string, x, y float64) (*model.StampImage, error) {
