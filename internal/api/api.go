@@ -19,6 +19,7 @@ type api struct {
 	srv       *http.Server
 	crypto    model.CryptoService
 	gui       model.GUI
+	pinState  pinState
 	updLock   sync.Mutex
 	ctx       context.Context
 	ctxCancel func()

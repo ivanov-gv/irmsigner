@@ -46,6 +46,10 @@ Press "Sign button" and enter your token password. Signed file will be named as 
 
 When browser with open IRMS portal sends a document sign request, you will be asked to enter the token password.
 
+### Save PIN
+
+Tick **Save PIN** to save the token PIN. After the first signature, GNOME asks you to choose a non-empty password for a separate **IRMSigner** keyring (do not use your login password). Later, GNOME asks for that password instead of the token PIN. Do not enable GNOME's automatic unlock. To remove the saved PIN, delete it in **Passwords and Keys**. This feature is available on Linux with GNOME Keyring only.
+
 ## Config
 
 App tries to read `config.yml` in current directory. If it's not found, default values are used.

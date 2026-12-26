@@ -9,6 +9,7 @@ import (
 
 type CryptoService interface {
 	ListHardwareCertificates() ([]*Certificate, error)
+	TokenInfo(slot uint) (TokenInfo, error)
 	GetDefaultStampPos() (x, y float64)
 	GetPageSize(data []byte, pageNum int) (x, y float64, err error)
 	MakeIRMSStamp(text []string, x, y float64) (*StampImage, error)

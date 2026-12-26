@@ -5,6 +5,7 @@ type FileDropFunc func(filename, certSerial string) error
 type GUI interface {
 	UpdateList(list []*Certificate)
 	RequestPass(certTitle string) string
+	RequestPassOrSave(certTitle string) (pin string, save bool)
 	OnFileDrop(f FileDropFunc)
 	StartSpinner() (func(), error)
 	ShowMessage(text, status string) error
