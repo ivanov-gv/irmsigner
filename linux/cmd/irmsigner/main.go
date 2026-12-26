@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/signal"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"github.com/mannulus-immortalis/irmsigner/internal/cryptoservice"
 	"github.com/mannulus-immortalis/irmsigner/internal/gui"
 	"github.com/mannulus-immortalis/irmsigner/internal/model"
+	"github.com/mannulus-immortalis/irmsigner/linux/internal/replug"
 	"github.com/mannulus-immortalis/irmsigner/linux/internal/tokenlogin"
 )
 
@@ -50,9 +52,13 @@ func main() {
 		log.Err(err).Msg("GUI init failed")
 		return
 	}
+	guiWithCertificateList := replug.NewGUI(gui, log)
+	replugContext, stopReplug := context.WithCancel(context.Background())
+	defer stopReplug()
+	replug.Start(replugContext, &log, cryptoWithTokenLogin, guiWithCertificateList)
 
 	// setup API
-	api := api.New(&log, cfg, cryptoWithTokenLogin, gui)
+	api := api.New(&log, cfg, cryptoWithTokenLogin, guiWithCertificateList)
 
 	// run server in background
 	serverErrors := make(chan error, 1)

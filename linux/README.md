@@ -4,6 +4,8 @@ This folder adds a Linux token-login fallback to IRMSigner. It is a separate Go 
 
 Some tokens require the PIN again for each signature. When signing fails with `CKR_USER_NOT_LOGGED_IN`, this version tries a direct PKCS#11 signature after the author's signer.
 
+On startup and after every USB event, Linux polls token certificates every two seconds for up to two minutes. USB events extend the polling window without delaying the next poll, covering delayed token availability and stale unplug reports. The UI refreshes only when certificate identity changes, preserving the current selection between polls.
+
 ## Requirements
 
 Install the prerequisites described in the [main project README](../README.md), including Go and a PKCS#11 driver for your token.
