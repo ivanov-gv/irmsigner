@@ -291,13 +291,11 @@ func (a *api) SignCustomFile(inputFilename, certSerial string) (err error) {
 	}
 
 	a.log.Info().Str("out", outputFilename).Msg("Saving PDF...")
-	outputFile, err := os.Create(outputFilename)
+	err = os.WriteFile(outputFilename, signed, 0o666)
 	if err != nil {
 		a.log.Err(err).Str("out", outputFilename).Msg("File save failed")
 		return err
 	}
-	outputFile.Write(signed)
-	outputFile.Close()
 
 	a.log.Info().Str("out", outputFilename).Msg("PDF signed successfully!")
 	return nil
