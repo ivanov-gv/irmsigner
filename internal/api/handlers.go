@@ -192,7 +192,7 @@ func (a *api) SignCustomFile(inputFilename, certSerial string) error {
 	}
 	if cert == nil {
 		a.log.Error().Msg("Can't find certificate given by -sn or -thumb option")
-		return model.ErrNotFound
+		return err
 	}
 
 	// read input file

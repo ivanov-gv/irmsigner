@@ -6,7 +6,6 @@ import (
 	"crypto/sha1"
 	"crypto/x509"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/ThalesGroup/crypto11"
@@ -25,7 +24,6 @@ const (
 
 type cryptoservice struct {
 	cfg *model.Config
-	mu  sync.Mutex
 }
 
 func New(cfg *model.Config) (*cryptoservice, error) {
@@ -34,9 +32,6 @@ func New(cfg *model.Config) (*cryptoservice, error) {
 
 // ListHardwareCertificates lists all available certificates
 func (c *cryptoservice) ListHardwareCertificates() ([]*model.Certificate, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	p := pkcs11.New(c.cfg.Pkcs11Lib)
 	if p == nil {
 		return nil, fmt.Errorf("failed to load PKCS11 library: %s", c.cfg.Pkcs11Lib)
@@ -129,9 +124,6 @@ func (c *cryptoservice) ListHardwareCertificates() ([]*model.Certificate, error)
 
 // SignCustomPDF
 func (c *cryptoservice) SignPDF(data []byte, stamp *model.StampImage, signInfo *model.SignatureInfo, cert *model.Certificate, password string) ([]byte, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	// find signer
 	signer, tokenCtx, err := c.getSigner(cert, password)
 	if err != nil {
@@ -206,7 +198,7 @@ func (c *cryptoservice) getSigner(cert *model.Certificate, password string) (cry
 		tokenCtx.Close()
 		return nil, nil, model.ErrNotFound
 	}
-	return newContextLoginSigner(signer, c.cfg.Pkcs11Lib, cert, password), tokenCtx, err
+	return signer, tokenCtx, err
 }
 
 func (c *cryptoservice) MakeIRMSStamp(text []string, x, y float64) (*model.StampImage, error) {
