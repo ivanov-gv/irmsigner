@@ -172,7 +172,13 @@ func (a *api) SignFile(ctx *gin.Context) {
 }
 
 // SignCustomFile signs any PDF file dropped into the app window
-func (a *api) SignCustomFile(inputFilename, certSerial string) error {
+func (a *api) SignCustomFile(inputFilename, certSerial string) (err error) {
+	defer func() {
+		if r := recover(); r != nil { // pdf library panics on damaged files
+			err = fmt.Errorf("can't read PDF: %v", r)
+		}
+	}()
+
 	a.log.Info().Str("Filename", inputFilename).Str("CertSerial", certSerial).Msg("Signing PDF file")
 
 	// select certificate
