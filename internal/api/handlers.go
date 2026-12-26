@@ -153,6 +153,7 @@ func (a *api) SignFile(ctx *gin.Context) {
 	err = os.WriteFile(fmt.Sprintf("irms-signed-%s.pdf", time.Now().Format("2006-01-02-150405")), data, 0o666)
 	if err != nil {
 		a.log.Err(err).Msg("Signed file save failed")
+		a.gui.ShowMessage("Signed, but the local copy was not saved: "+err.Error(), "Error")
 	}
 
 	a.log.Info().Str("Thumbprint", req.SigningCertificateThumbprint).Msg("Document signed")
