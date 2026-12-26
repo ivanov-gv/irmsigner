@@ -70,7 +70,8 @@ func main() {
 			api.Close()
 		case err = <-serverErrors:
 			log.Err(err).Msg("received server error")
-			gui.Stop()
+			signal.Reset()
+			gui.ShowMessage("IRMS portal can't connect. Is IRMSigner already running?\n"+err.Error(), "Error")
 		case <-sig:
 			log.Info().Msg("received shutdown signal")
 			gui.Stop()

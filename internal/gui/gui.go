@@ -124,6 +124,7 @@ Please enter password for certificate:
 				win.Close()
 			})
 		}
+		win.Connect("destroy", cancel)
 
 		passwordEntry.Connect("activate", submit)
 
@@ -337,7 +338,7 @@ You will be asked for a password when IRMS portal requests signature.`)
 
 		fileName := string(data.GetData())
 		fileName = strings.TrimSpace(fileName)
-		fileName, _ = url.QueryUnescape(fileName)
+		fileName, _ = url.PathUnescape(fileName)
 		fileName = strings.TrimPrefix(fileName, "file://")
 		_, err = os.Stat(fileName)
 
@@ -406,6 +407,7 @@ You will be asked for a password when IRMS portal requests signature.`)
 				g.fileName = ""
 				glib.IdleAdd(func() bool {
 					fileNameLabel.SetText(fileLabelDefaultText)
+					signBtn.SetSensitive(false)
 					return false
 				})
 				if err != nil {

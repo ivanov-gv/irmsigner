@@ -48,7 +48,11 @@ func (a *api) Run(addr string) error {
 
 	a.listenUSBEvents()
 
-	_, _ = a.updateCertList()
+	_, err := a.updateCertList()
+	if err != nil {
+		a.log.Err(err).Msg("ListHardwareCertificates failed")
+		a.gui.ShowMessage(err.Error(), "Error")
+	}
 
 	a.gui.OnFileDrop(a.SignCustomFile)
 
@@ -75,6 +79,7 @@ func (a *api) updateCertList() ([]*model.Certificate, error) {
 
 	certs, err := a.crypto.ListHardwareCertificates()
 	if err != nil {
+		a.gui.UpdateList(nil)
 		return nil, err
 	}
 
