@@ -174,6 +174,7 @@ func (a *api) SignCustomFile(inputFilename, certSerial string) (err error) {
 	defer func() {
 		if r := recover(); r != nil { // pdf library panics on damaged files
 			err = fmt.Errorf("can't read PDF: %v", r)
+			a.log.Err(err).Msg("SignCustomFile failed")
 		}
 	}()
 
