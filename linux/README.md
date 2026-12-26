@@ -1,10 +1,10 @@
 # IRMSigner for Linux
 
-This folder adds a Linux token-login fallback to IRMSigner. It is a separate Go module: the author's files are never edited.
+This Linux version adds token login for each signature and keeps the certificate list in sync with the token. It is a separate Go module: the author's files are never edited.
 
 Some tokens require the PIN again for each signature. When signing fails with `CKR_USER_NOT_LOGGED_IN`, this version tries a direct PKCS#11 signature after the author's signer.
 
-On startup and after every USB event, Linux polls token certificates every two seconds for up to two minutes. USB events extend the polling window without delaying the next poll, covering delayed token availability and stale unplug reports. The UI refreshes only when certificate identity changes, preserving the current selection between polls.
+The certificate list updates automatically after plugging in or unplugging a token. A slow token may take up to two minutes to appear.
 
 ## Requirements
 

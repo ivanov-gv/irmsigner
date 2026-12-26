@@ -69,20 +69,27 @@ func Start(ctx context.Context, logger *zerolog.Logger, crypto certificateLister
 	if err != nil {
 		logger.Error().Err(fmt.Errorf("usbmon.Listen: %w", err)).Msg("USB events listen failed; the certificate list will not follow the token")
 	}
-	go watch(ctx, crypto, gui, usbEvents)
+	go watch(ctx, logger, crypto, gui, usbEvents)
 }
 
-func watch(ctx context.Context, crypto certificateLister, gui model.GUI, usbEvents <-chan *usbmon.Device) {
-	if ctx.Err() != nil {
-		return
-	}
+func watch(ctx context.Context, logger *zerolog.Logger, crypto certificateLister, gui model.GUI, usbEvents <-chan *usbmon.Device) {
 	pollTicker := time.NewTicker(pollingInterval)
 	defer pollTicker.Stop()
 	pollUntil := time.Now().Add(pollingWindow)
+	lastListingError := ""
+	hasListingError := false
 	updateList := func() {
 		certificates, err := crypto.ListHardwareCertificates()
 		if err != nil {
+			listingError := err.Error()
+			if !hasListingError || listingError != lastListingError {
+				logger.Warn().Err(fmt.Errorf("crypto.ListHardwareCertificates: %w", err)).Msg("Certificate listing failed")
+				lastListingError = listingError
+				hasListingError = true
+			}
 			certificates = nil
+		} else {
+			hasListingError = false
 		}
 		gui.UpdateList(certificates)
 	}
