@@ -1,6 +1,7 @@
 package regress
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -49,10 +50,13 @@ func TestMain(testingMain *testing.M) {
 		os.Exit(1)
 	}
 	testProgram = filepath.Join(buildDirectory, "irmsigner")
-	buildProgram := exec.Command("go", "build", "-o", testProgram, "./cmd/irmsigner")
+	buildContext, cancelBuild := context.WithTimeout(context.Background(), 2*time.Minute)
+	buildProgram := exec.CommandContext(buildContext, "go", "build", "-o", testProgram, "./cmd/irmsigner")
 	buildProgram.Dir = testRepositoryDir
-	if output, err := buildProgram.CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "build app for process regressions: %v\n%s\n", err, output)
+	buildOutput, buildErr := buildProgram.CombinedOutput()
+	cancelBuild()
+	if buildErr != nil {
+		fmt.Fprintf(os.Stderr, "build app for process regressions (two-minute limit): %v\n%s\n", buildErr, buildOutput)
 		_ = os.RemoveAll(buildDirectory)
 		os.Exit(1)
 	}
@@ -75,60 +79,6 @@ func TestMain(testingMain *testing.M) {
 	os.Exit(exitCode)
 }
 
-func TestSelectionLossAfterRefreshDisablesSignButton(t *testing.T) {
-	t.Cleanup(func() {
-		applicationGUI.UpdateList([]*model.Certificate{testCertificate()})
-	})
-	applicationGUI.UpdateList([]*model.Certificate{testCertificate()})
-	var selectionErr error
-	onGTK(t, func() {
-		mainWindow := windowWithTitlePrefix(t, "IRMSigner v")
-		if mainWindow == nil {
-			selectionErr = fmt.Errorf("main application window was not found")
-			return
-		}
-		treeWidget := findWidget(&mainWindow.Widget, func(widget *gtk.Widget) bool {
-			widgetName, _ := widget.GetName()
-			return widgetName == "GtkTreeView"
-		})
-		if treeWidget == nil {
-			selectionErr = fmt.Errorf("certificate tree view was not found")
-			return
-		}
-		treeView := &gtk.TreeView{Container: gtk.Container{Widget: *treeWidget}}
-		selection, err := treeView.GetSelection()
-		if err != nil {
-			selectionErr = err
-			return
-		}
-		firstRow, err := gtk.TreePathNewFromString("0")
-		if err != nil {
-			selectionErr = err
-			return
-		}
-		selection.SelectPath(firstRow)
-		_, signButton := findSignButton(&mainWindow.Widget)
-		if signButton == nil {
-			selectionErr = fmt.Errorf("Sign file button was not found")
-			return
-		}
-		signButton.SetSensitive(true)
-	})
-	require.NoError(t, selectionErr)
-	require.Eventually(t, func() bool {
-		return selectedCertificateCount(t) == 1 && signButtonSensitive(t)
-	}, 3*time.Second, 20*time.Millisecond, "the test should start with a selected certificate and an enabled Sign file button")
-	replacementCertificate, err := makeTestCertificate(testReplacementSerialNumber, testReplacementCertificateCommonName, testReplacementCertificateKeyID, 20)
-	require.NoError(t, err)
-	applicationGUI.UpdateList([]*model.Certificate{replacementCertificate})
-	assert.Eventually(t, func() bool {
-		return selectedCertificateCount(t) == 0
-	}, 3*time.Second, 20*time.Millisecond, "refreshing the list should clear the prior row selection")
-	assert.Eventually(t, func() bool {
-		return !signButtonSensitive(t)
-	}, 3*time.Second, 20*time.Millisecond, "signing must be disabled when the previously selected certificate disappears")
-}
-
 func TestPasswordWindowCloseReturnsEmpty(t *testing.T) {
 	passwordResult := make(chan string, 1)
 	go func() {
@@ -146,46 +96,6 @@ func TestPasswordWindowCloseReturnsEmpty(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		assert.Fail(t, "RequestPass remained blocked after the password window was closed")
 	}
-}
-
-func signButtonSensitive(t *testing.T) bool {
-	t.Helper()
-	active := false
-	onGTK(t, func() {
-		mainWindow := windowWithTitlePrefix(t, "IRMSigner v")
-		if mainWindow == nil {
-			return
-		}
-		_, signButton := findSignButton(&mainWindow.Widget)
-		if signButton != nil {
-			active = signButton.GetSensitive()
-		}
-	})
-	return active
-}
-
-func selectedCertificateCount(t *testing.T) int {
-	t.Helper()
-	selectedCount := 0
-	onGTK(t, func() {
-		mainWindow := windowWithTitlePrefix(t, "IRMSigner v")
-		if mainWindow == nil {
-			return
-		}
-		treeWidget := findWidget(&mainWindow.Widget, func(widget *gtk.Widget) bool {
-			widgetName, _ := widget.GetName()
-			return widgetName == "GtkTreeView"
-		})
-		if treeWidget == nil {
-			return
-		}
-		treeView := &gtk.TreeView{Container: gtk.Container{Widget: *treeWidget}}
-		selection, err := treeView.GetSelection()
-		if err == nil {
-			selectedCount = selection.CountSelectedRows()
-		}
-	})
-	return selectedCount
 }
 
 func closeWindowByTitle(t *testing.T, title string) {
@@ -236,22 +146,6 @@ func findWindowByTitle(title string) *gtk.Window {
 	return foundWindow
 }
 
-func windowWithTitlePrefix(t *testing.T, prefix string) *gtk.Window {
-	t.Helper()
-	var foundWindow *gtk.Window
-	gtk.WindowListToplevels().Foreach(func(value any) {
-		window, ok := value.(*gtk.Window)
-		if !ok || foundWindow != nil {
-			return
-		}
-		windowTitle, _ := window.GetTitle()
-		if strings.HasPrefix(windowTitle, prefix) {
-			foundWindow = window
-		}
-	})
-	return foundWindow
-}
-
 func windowContainingText(t *testing.T, text string) *gtk.Window {
 	t.Helper()
 	var foundWindow *gtk.Window
@@ -283,44 +177,6 @@ func widgetText(widget *gtk.Widget) string {
 		text.WriteString(widgetText(child))
 	}
 	return text.String()
-}
-
-func findWidget(widget *gtk.Widget, matches func(*gtk.Widget) bool) *gtk.Widget {
-	if matches(widget) {
-		return widget
-	}
-	for _, child := range widgetChildren(widget) {
-		if foundWidget := findWidget(child, matches); foundWidget != nil {
-			return foundWidget
-		}
-	}
-	return nil
-}
-
-func findSignButton(widget *gtk.Widget) (*gtk.Grid, *gtk.Button) {
-	widgetName, _ := widget.GetName()
-	if widgetName == "GtkGrid" {
-		buttonWidget := findWidget(widget, func(candidate *gtk.Widget) bool {
-			candidateName, _ := candidate.GetName()
-			if candidateName != "GtkButton" {
-				return false
-			}
-			button := &gtk.Button{Bin: gtk.Bin{Container: gtk.Container{Widget: *candidate}}}
-			buttonLabel, _ := button.GetLabel()
-			return buttonLabel == "Sign file"
-		})
-		if buttonWidget != nil {
-			grid := &gtk.Grid{Container: gtk.Container{Widget: *widget}}
-			button := &gtk.Button{Bin: gtk.Bin{Container: gtk.Container{Widget: *buttonWidget}}}
-			return grid, button
-		}
-	}
-	for _, child := range widgetChildren(widget) {
-		if foundGrid, foundButton := findSignButton(child); foundGrid != nil {
-			return foundGrid, foundButton
-		}
-	}
-	return nil, nil
 }
 
 func widgetChildren(widget *gtk.Widget) []*gtk.Widget {

@@ -1,6 +1,7 @@
 package regress
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -82,7 +83,11 @@ func startAppProcess(t *testing.T, listenAddress, driverPath string) *appProcess
 		case <-process.completed:
 		case <-time.After(5 * time.Second):
 			_ = command.Process.Kill()
-			<-process.completed
+			select {
+			case <-process.completed:
+			case <-time.After(5 * time.Second):
+				t.Error("test program did not exit after SIGKILL")
+			}
 			t.Error("test program did not exit after SIGTERM")
 		}
 	})
@@ -90,7 +95,9 @@ func startAppProcess(t *testing.T, listenAddress, driverPath string) *appProcess
 }
 
 func hasX11Window(title string) bool {
-	output, err := exec.Command("xwininfo", "-root", "-tree").CombinedOutput()
+	commandContext, cancelCommand := context.WithTimeout(context.Background(), time.Second)
+	defer cancelCommand()
+	output, err := exec.CommandContext(commandContext, "xwininfo", "-root", "-tree").CombinedOutput()
 	return err == nil && strings.Contains(string(output), `"`+title+`"`)
 }
 

@@ -2,6 +2,7 @@ package regress
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1"
@@ -33,14 +34,11 @@ import (
 )
 
 const (
-	testCertificateSerialNumber          = 0x123456789ABCDEF
-	testCertificateKeyID                 = "sanitized-test-key-id"
-	testCertificateCommonName            = "Sanitized regression certificate"
-	testReplacementSerialNumber          = 0xFEDCBA987654321
-	testReplacementCertificateKeyID      = "sanitized-replacement-key-id"
-	testReplacementCertificateCommonName = "Sanitized replacement certificate"
-	testSigningPassword                  = "not-a-real-pin"
-	testExpectedSignedDocument           = "sanitized signed document"
+	testCertificateSerialNumber = 0x123456789ABCDEF
+	testCertificateKeyID        = "sanitized-test-key-id"
+	testCertificateCommonName   = "Sanitized regression certificate"
+	testSigningPassword         = "not-a-real-pin"
+	testExpectedSignedDocument  = "sanitized signed document"
 )
 
 var testCertificateRecord *model.Certificate
@@ -93,13 +91,15 @@ func TestSignCustomFileReturnsDiskFullError(t *testing.T) {
 		diskDirectory = t.TempDir()
 		testBinary, err := filepath.Abs(os.Args[0])
 		require.NoError(t, err)
-		command := exec.Command(unshare, "-rm", "sh", "-c", `mount -t tmpfs -o size=64k tmpfs "$1" && SMALL_DISK="$1" "$2" -test.run '^TestSignCustomFileReturnsDiskFullError$' -test.v`, "disk-full", diskDirectory, testBinary)
+		commandContext, cancelCommand := context.WithTimeout(context.Background(), time.Minute)
+		defer cancelCommand()
+		command := exec.CommandContext(commandContext, unshare, "-rm", "sh", "-c", `mount -t tmpfs -o size=64k tmpfs "$1" && SMALL_DISK="$1" "$2" -test.run '^TestSignCustomFileReturnsDiskFullError$' -test.timeout=45s -test.v`, "disk-full", diskDirectory, testBinary)
 		output, err := command.CombinedOutput()
 		outputText := strings.ToLower(string(output))
 		if err != nil && (strings.Contains(outputText, "operation not permitted") || strings.Contains(outputText, "permission denied")) {
 			t.Skipf("disk-full regression skipped: this system does not allow user namespaces (unshare output: %s)", strings.TrimSpace(string(output)))
 		}
-		require.NoError(t, err, string(output))
+		require.NoError(t, err, "disk-full sandbox did not complete within one minute: %s", output)
 		return
 	}
 
@@ -369,7 +369,8 @@ func postSignRequest(t *testing.T, address string) (*http.Response, error) {
 		return nil, err
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
-	return http.DefaultClient.Do(httpRequest)
+	client := &http.Client{Timeout: 10 * time.Second}
+	return client.Do(httpRequest)
 }
 
 func enterReadOnlyTestDirectory(t *testing.T) {
