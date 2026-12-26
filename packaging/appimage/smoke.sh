@@ -55,7 +55,8 @@ if [ ! -S "$pcsc_socket" ]; then
 	if [ "$(id -u)" -eq 0 ]; then
 		pcscd --foreground > "$pcscd_log" 2>&1 &
 	else
-		sudo pcscd --foreground > "$pcscd_log" 2>&1 &
+		printf '::error::pcscd socket is missing; pcscd must be running for non-root smoke tests\n' >&2
+		exit 1
 	fi
 	pcscd_pid=$!
 	attempt=0

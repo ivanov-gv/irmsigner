@@ -92,6 +92,14 @@ jobs:
           summary="Built the AppImage for commit $APPIMAGE_VERSION."
           printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Start PC/SC socket activation
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl start pcscd.socket
+          summary='Started PC/SC socket activation before the AppImage smoke test.'
+          printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Smoke-test the built AppImage
         shell: bash
         run: |
