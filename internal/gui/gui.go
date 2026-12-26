@@ -30,6 +30,7 @@ type gui struct {
 	cfg        *model.Config
 	mainWin    *gtk.Window
 	listStore  *gtk.ListStore
+	selection  *gtk.TreeSelection
 	closeChan  chan bool
 	icon       *gdk.Pixbuf
 	onFileSign model.FileDropFunc
@@ -83,6 +84,11 @@ func (g *gui) UpdateList(list []*model.Certificate) {
 				c.IssuedTo,
 				c.ValidTill.Format(time.DateOnly),
 			})
+		}
+		// GTK selects a row only when the list gets the focus
+		if len(list) == 1 {
+			row, _ := g.listStore.GetIterFirst()
+			g.selection.SelectIter(row)
 		}
 		return false
 	})
@@ -374,6 +380,7 @@ You will be asked for a password when IRMS portal requests signature.`)
 		g.log.Err(err).Msg("GetSelection failed")
 		return err
 	}
+	g.selection = sel
 	sel.Connect("changed", func() {
 		defer func() {
 			signBtn.SetSensitive(g.fileName != "" && g.certSerial != "")
