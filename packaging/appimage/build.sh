@@ -101,6 +101,14 @@ missing_copyright_libraries=$(sed -n 's/.*WARNING: Could not find copyright file
 while IFS= read -r library_path; do
 	[ -n "$library_path" ] || continue
 	library_name=${library_path##*/}
+	case "$library_path" in
+		"$repo_root"/*)
+			case "$library_name" in
+				*.so*) ;;
+				*) continue ;;
+			esac
+			;;
+	esac
 	host_library_path=$(ldconfig -p | awk -v library_name="$library_name" '$1 == library_name { print $NF; exit }')
 	package_owner=''
 	if [ -n "$host_library_path" ]; then
