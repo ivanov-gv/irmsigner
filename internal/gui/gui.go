@@ -124,6 +124,7 @@ Please enter password for certificate:
 				win.Close()
 			})
 		}
+		win.Connect("destroy", cancel)
 
 		passwordEntry.Connect("activate", submit)
 
