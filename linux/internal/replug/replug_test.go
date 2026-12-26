@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"math/big"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -121,6 +122,60 @@ func TestWatcherReconcilesCertificatesAndListingErrors(t *testing.T) {
 	})
 }
 
+func TestWatcherLogsChangedListingErrors(t *testing.T) {
+	for _, testCase := range []struct {
+		name              string
+		results           []listResult
+		wantWarningCount  int
+		wantErrorMessages []string
+	}{
+		{
+			name: "repeated identical errors are logged once",
+			results: []listResult{
+				{err: errors.New("sanitized listing failure")},
+				{err: errors.New("sanitized listing failure")},
+			},
+			wantWarningCount:  1,
+			wantErrorMessages: []string{"sanitized listing failure"},
+		},
+		{
+			name: "different errors are logged separately",
+			results: []listResult{
+				{err: errors.New("sanitized listing failure")},
+				{err: errors.New("another sanitized listing failure")},
+			},
+			wantWarningCount:  2,
+			wantErrorMessages: []string{"sanitized listing failure", "another sanitized listing failure"},
+		},
+		{
+			name: "recovery resets the last error",
+			results: []listResult{
+				{err: errors.New("sanitized listing failure")},
+				{},
+				{err: errors.New("sanitized listing failure")},
+			},
+			wantWarningCount:  2,
+			wantErrorMessages: []string{"sanitized listing failure"},
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logOutput bytes.Buffer
+				usbEvents := make(chan *usbmon.Device)
+				_, _, _, cancel, done := startTestWatcherWithOutput(t, &logOutput, usbEvents, testCase.results...)
+				defer stopTestWatcher(cancel, done)
+				synctest.Wait()
+				waitTestPolls(len(testCase.results) - 1)
+
+				assert.Equal(t, testCase.wantWarningCount, strings.Count(logOutput.String(), "Certificate listing failed"))
+				for _, errorMessage := range testCase.wantErrorMessages {
+					assert.Contains(t, logOutput.String(), errorMessage)
+				}
+			})
+		})
+	}
+}
+
 func TestWatcherFindsDelayedCertificateDuringFrequentUSBEvents(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		results := make([]listResult, 34)
@@ -185,13 +240,19 @@ func waitTestPolls(count int) {
 }
 
 func startTestWatcher(t *testing.T, usbEvents <-chan *usbmon.Device, results ...listResult) (*testCertificateLister, *recordingGUI, model.GUI, context.CancelFunc, <-chan struct{}) {
+	return startTestWatcherWithOutput(t, io.Discard, usbEvents, results...)
+}
+
+func startTestWatcherWithOutput(t *testing.T, output io.Writer, usbEvents <-chan *usbmon.Device, results ...listResult) (*testCertificateLister, *recordingGUI, model.GUI, context.CancelFunc, <-chan struct{}) {
 	t.Helper()
 	lister := &testCertificateLister{results: results}
-	underlyingGUI, gui := newTestGUI(io.Discard)
+	underlyingGUI := &recordingGUI{}
+	logger := zerolog.New(output)
+	gui := NewGUI(underlyingGUI, logger)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		watch(ctx, lister, gui, usbEvents)
+		watch(ctx, &logger, lister, gui, usbEvents)
 		close(done)
 	}()
 	return lister, underlyingGUI, gui, cancel, done
