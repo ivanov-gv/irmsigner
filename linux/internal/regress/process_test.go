@@ -19,17 +19,68 @@ import (
 	"github.com/mannulus-immortalis/irmsigner/internal/model"
 )
 
-func TestBusyPortKeepsProgramOpen(t *testing.T) {
+const sendWMDeleteWindowScript = `
+import ctypes, sys
+
+class ClientMessageData(ctypes.Union):
+    _fields_ = [("b", ctypes.c_char * 20), ("s", ctypes.c_short * 10), ("l", ctypes.c_long * 5)]
+
+class ClientMessageEvent(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+                ("display", ctypes.c_void_p), ("window", ctypes.c_ulong), ("message_type", ctypes.c_ulong),
+                ("format", ctypes.c_int), ("data", ClientMessageData)]
+
+class XEvent(ctypes.Union):
+    _fields_ = [("type", ctypes.c_int), ("client_message", ClientMessageEvent), ("pad", ctypes.c_long * 24)]
+
+x11 = ctypes.CDLL("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+x11.XInternAtom.restype = ctypes.c_ulong
+x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.POINTER(XEvent)]
+x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+
+display = x11.XOpenDisplay(None)
+if not display:
+    raise RuntimeError("could not open the X11 display")
+event = XEvent()
+event.client_message.type = 33
+event.client_message.window = int(sys.argv[1], 16)
+event.client_message.message_type = x11.XInternAtom(display, b"WM_PROTOCOLS", 0)
+event.client_message.format = 32
+event.client_message.data.l[0] = x11.XInternAtom(display, b"WM_DELETE_WINDOW", 0)
+if not x11.XSendEvent(display, event.client_message.window, 0, 0, ctypes.byref(event)):
+    raise RuntimeError("could not send WM_DELETE_WINDOW")
+x11.XSync(display, 0)
+x11.XCloseDisplay(display)
+`
+
+func TestBusyPortMessageClosesProgram(t *testing.T) {
 	busyListener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer busyListener.Close()
 	process := startAppProcess(t, busyListener.Addr().String(), filepath.Join(t.TempDir(), "missing-pkcs11-driver.so"))
 
 	require.Eventually(t, func() bool {
-		return process.isRunning() && hasX11Window("IRMSigner Error") && process.logContains("address already in use")
-	}, 10*time.Second, 50*time.Millisecond, "a busy listener should leave the program running with its error window visible")
-	assert.True(t, process.isRunning(), "the built program must remain open after a bind error")
-	process.stopBySIGTERM(t)
+		return process.isRunning() && hasX11Window("IRMSigner Fatal error") && process.logContains("address already in use")
+	}, 10*time.Second, 50*time.Millisecond, "a busy listener should show the fatal-error window while the program is running")
+	windowID, found := x11WindowID("IRMSigner Fatal error")
+	require.True(t, found, "the fatal-error window should still be visible")
+	closeWindowContext, cancelCloseWindow := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelCloseWindow()
+	closeWindowCommand := exec.CommandContext(closeWindowContext, "python3", "-c", sendWMDeleteWindowScript, windowID)
+	closeWindowOutput, err := closeWindowCommand.CombinedOutput()
+	require.NoError(t, err, "send WM_DELETE_WINDOW to the fatal-error window: %s", closeWindowOutput)
+	require.Eventually(t, func() bool {
+		select {
+		case <-process.completed:
+			return true
+		default:
+			return false
+		}
+	}, 5*time.Second, 50*time.Millisecond, "closing the fatal-error window should end the program")
+	assert.NoError(t, process.waitErr, "the program should exit with code 0 after the fatal-error window closes")
 }
 
 func TestMissingDriverShowsErrorWindowAtStartup(t *testing.T) {
@@ -95,10 +146,27 @@ func startAppProcess(t *testing.T, listenAddress, driverPath string) *appProcess
 }
 
 func hasX11Window(title string) bool {
+	_, found := x11WindowID(title)
+	return found
+}
+
+func x11WindowID(title string) (string, bool) {
 	commandContext, cancelCommand := context.WithTimeout(context.Background(), time.Second)
 	defer cancelCommand()
 	output, err := exec.CommandContext(commandContext, "xwininfo", "-root", "-tree").CombinedOutput()
-	return err == nil && strings.Contains(string(output), `"`+title+`"`)
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		if !strings.Contains(line, `"`+title+`"`) {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) > 0 {
+			return fields[0], true
+		}
+	}
+	return "", false
 }
 
 type appProcess struct {
@@ -128,22 +196,6 @@ func (process *appProcess) stop(t *testing.T) {
 	select {
 	case <-process.completed:
 		assert.NoError(t, process.waitErr, "the program should shut down cleanly on SIGTERM")
-	case <-time.After(5 * time.Second):
-		t.Fatal("the program did not stop after SIGTERM")
-	}
-}
-
-func (process *appProcess) stopBySIGTERM(t *testing.T) {
-	t.Helper()
-	require.NoError(t, process.command.Process.Signal(syscall.SIGTERM))
-	select {
-	case <-process.completed:
-		var exitError *exec.ExitError
-		require.ErrorAs(t, process.waitErr, &exitError)
-		waitStatus, ok := exitError.Sys().(syscall.WaitStatus)
-		require.True(t, ok, "the process should expose its signal exit status")
-		assert.True(t, waitStatus.Signaled())
-		assert.Equal(t, syscall.SIGTERM, waitStatus.Signal())
 	case <-time.After(5 * time.Second):
 		t.Fatal("the program did not stop after SIGTERM")
 	}
