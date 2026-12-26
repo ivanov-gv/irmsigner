@@ -338,7 +338,7 @@ You will be asked for a password when IRMS portal requests signature.`)
 
 		fileName := string(data.GetData())
 		fileName = strings.TrimSpace(fileName)
-		fileName, _ = url.QueryUnescape(fileName)
+		fileName, _ = url.PathUnescape(fileName)
 		fileName = strings.TrimPrefix(fileName, "file://")
 		_, err = os.Stat(fileName)
 
